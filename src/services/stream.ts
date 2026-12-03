@@ -601,6 +601,7 @@ export class BrowserServerStreamSession {
     if (this.closed) return
     this.options.localStream.getVideoTracks().forEach((old) => this.options.localStream!.removeTrack(old))
     this.options.localStream.addTrack(track)
+    await applyAllSenderLimits(this.peer, this.options.preferences, this.sourceSettings)
   }
 
   acceptOffer(sdp: string) {
@@ -616,21 +617,33 @@ export class BrowserServerStreamSession {
         type: 'offer',
         sdp: this.options.localStream ? tunePublisherRemoteDescription(sdp, this.options.preferences, true) : sdp,
       })
+      if (this.closed) return
       const pending = this.pendingCandidates.splice(0)
       for (const candidate of pending) {
+        if (this.closed) return
         if (remoteDescriptionAcceptsCandidate(this.peer, candidate)) {
-          await this.peer.addIceCandidate(browserCandidate(candidate))
+          try {
+            await this.peer.addIceCandidate(browserCandidate(candidate))
+          } catch (error) {
+            clientDiagnostics.record('webrtc', 'stream_ice_candidate_rejected', 'debug', {
+              transport: 'server',
+              reason: error instanceof Error ? error.message : String(error),
+            })
+          }
         }
       }
+      if (this.closed) return
       if (this.options.localStream && !this.tracksAdded) {
         const videoTracks = this.options.localStream.getVideoTracks()
         const audioTracks = this.options.localStream.getAudioTracks()
         for (const [index, track] of videoTracks.entries()) {
+          if (this.closed) return
           const rendition = this.options.renditions?.[index]
           const transceiver = this.peer.getTransceivers().find((item) => item.receiver.track.kind === 'video' && !item.sender.track)
           if (transceiver) {
             transceiver.direction = 'sendonly'
             await transceiver.sender.replaceTrack(track)
+            if (this.closed) return
             preferCodec(transceiver, rendition?.codec ?? this.options.codec, rendition?.profile)
           } else {
             const created = this.peer.addTransceiver(track, { direction: 'sendonly', streams: [this.options.localStream] })
@@ -638,10 +651,12 @@ export class BrowserServerStreamSession {
           }
         }
         for (const track of audioTracks) {
+          if (this.closed) return
           const transceiver = this.peer.getTransceivers().find((item) => item.receiver.track.kind === 'audio' && !item.sender.track)
           if (transceiver) {
             transceiver.direction = 'sendonly'
             await transceiver.sender.replaceTrack(track)
+            if (this.closed) return
           } else {
             this.peer.addTransceiver(track, { direction: 'sendonly', streams: [this.options.localStream] })
           }
@@ -649,8 +664,11 @@ export class BrowserServerStreamSession {
         this.tracksAdded = true
       }
       const answer = await this.peer.createAnswer()
+      if (this.closed) return
       await this.peer.setLocalDescription(answer)
+      if (this.closed) return
       await applyAllSenderLimits(this.peer, this.options.preferences, this.sourceSettings)
+      if (this.closed) return
       const localSDP = this.peer.localDescription?.sdp
       if (!localSDP) throw new Error('Браузер не создал SDP-ответ трансляции')
       clientDiagnostics.record('webrtc', 'stream_answer_created', 'debug', {
@@ -679,7 +697,10 @@ export class BrowserServerStreamSession {
     try {
       await this.peer.addIceCandidate(browserCandidate(candidate))
     } catch (error) {
-      this.options.onError(asError(error, 'Не удалось добавить ICE-кандидат трансляции'))
+      clientDiagnostics.record('webrtc', 'stream_ice_candidate_rejected', 'debug', {
+        transport: 'server',
+        reason: error instanceof Error ? error.message : String(error),
+      })
     }
   }
 
@@ -800,7 +821,10 @@ export class BrowserP2PStreamPublisher {
       await this.negotiate(connectionId, state, false)
     } catch (error) {
       this.removeViewer(connectionId)
-      this.options.onError(asError(error, 'Не удалось создать P2P-трансляцию'))
+      clientDiagnostics.record('webrtc', 'stream_p2p_viewer_failed', 'warn', {
+        peer_connection_id: connectionId,
+        reason: error instanceof Error ? error.message : String(error),
+      })
     }
   }
 
@@ -813,6 +837,7 @@ export class BrowserP2PStreamPublisher {
         type: 'answer',
         sdp: tunePublisherRemoteDescription(sdp, this.options.preferences, true),
       })
+      if (this.closed || this.peers.get(connectionId) !== state) return
       clientDiagnostics.record('webrtc', 'stream_answer_received', 'debug', {
         transport: 'p2p',
         role: 'publisher',
@@ -821,14 +846,27 @@ export class BrowserP2PStreamPublisher {
       })
       const pending = state.pendingCandidates.splice(0)
       for (const candidate of pending) {
+        if (this.closed || this.peers.get(connectionId) !== state) return
         if (remoteDescriptionAcceptsCandidate(state.peer, candidate)) {
-          await state.peer.addIceCandidate(browserCandidate(candidate))
+          try {
+            await state.peer.addIceCandidate(browserCandidate(candidate))
+          } catch (error) {
+            clientDiagnostics.record('webrtc', 'stream_ice_candidate_rejected', 'debug', {
+              transport: 'p2p',
+              peer_connection_id: connectionId,
+              reason: error instanceof Error ? error.message : String(error),
+            })
+          }
         }
       }
     })
     state.operation = operation.catch((error: unknown) => {
       if (!this.closed && this.peers.get(connectionId) === state) {
-        this.options.onError(asError(error, 'Не удалось принять P2P-ответ зрителя'))
+        this.removeViewer(connectionId)
+        clientDiagnostics.record('webrtc', 'stream_p2p_viewer_failed', 'warn', {
+          peer_connection_id: connectionId,
+          reason: error instanceof Error ? error.message : String(error),
+        })
       }
     })
     return operation
@@ -844,7 +882,11 @@ export class BrowserP2PStreamPublisher {
     try {
       await state.peer.addIceCandidate(browserCandidate(candidate))
     } catch (error) {
-      this.options.onError(asError(error, 'Не удалось добавить P2P ICE-кандидат'))
+      clientDiagnostics.record('webrtc', 'stream_ice_candidate_rejected', 'debug', {
+        transport: 'p2p',
+        peer_connection_id: connectionId,
+        reason: error instanceof Error ? error.message : String(error),
+      })
     }
   }
 
@@ -1007,12 +1049,24 @@ export class BrowserP2PStreamViewer {
       })
       const pending = state.pendingCandidates.splice(0)
       for (const candidate of pending) {
+        if (this.closed || this.state !== state) return
         if (remoteDescriptionAcceptsCandidate(state.peer, candidate)) {
-          await state.peer.addIceCandidate(browserCandidate(candidate))
+          try {
+            await state.peer.addIceCandidate(browserCandidate(candidate))
+          } catch (error) {
+            clientDiagnostics.record('webrtc', 'stream_ice_candidate_rejected', 'debug', {
+              transport: 'p2p',
+              peer_connection_id: connectionId,
+              reason: error instanceof Error ? error.message : String(error),
+            })
+          }
         }
       }
+      if (this.closed || this.state !== state) return
       const answer = await state.peer.createAnswer()
+      if (this.closed || this.state !== state) return
       await state.peer.setLocalDescription(answer)
+      if (this.closed || this.state !== state) return
       const localSDP = state.peer.localDescription?.sdp
       if (!localSDP) throw new Error('Браузер не создал P2P SDP-ответ')
       clientDiagnostics.record('webrtc', 'stream_answer_created', 'debug', {
@@ -1024,7 +1078,9 @@ export class BrowserP2PStreamViewer {
       this.options.onAnswer(connectionId, localSDP)
     })
     state.operation = operation.catch((error: unknown) => {
-      this.options.onError(asError(error, 'Не удалось принять P2P-трансляцию'))
+      if (!this.closed && this.state === state) {
+        this.options.onError(asError(error, 'Не удалось принять P2P-трансляцию'))
+      }
     })
     return operation
   }
@@ -1038,7 +1094,11 @@ export class BrowserP2PStreamViewer {
     try {
       await this.state.peer.addIceCandidate(browserCandidate(candidate))
     } catch (error) {
-      this.options.onError(asError(error, 'Не удалось добавить P2P ICE-кандидат'))
+      clientDiagnostics.record('webrtc', 'stream_ice_candidate_rejected', 'debug', {
+        transport: 'p2p',
+        peer_connection_id: connectionId,
+        reason: error instanceof Error ? error.message : String(error),
+      })
     }
   }
 

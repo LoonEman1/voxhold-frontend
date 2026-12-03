@@ -176,7 +176,14 @@ export function AuthProvider({
       // FEAT-13: the end-to-end encryption key of this device leaves with the
       // session: forget it here and revoke it on the server.
       await import('../services/e2ee/deviceKeys')
-        .then(({ IndexedDBStore, forgetDevice }) => forgetDevice(new IndexedDBStore(), { register: async () => undefined, revoke: (deviceId) => api.e2ee.revokeDevice(token, deviceId) }, userId))
+        .then(async ({ IndexedDBStore, forgetDevice }) => {
+          const idb = new IndexedDBStore()
+          try {
+            await forgetDevice(idb, { register: async () => undefined, revoke: (deviceId) => api.e2ee.revokeDevice(token, deviceId) }, userId)
+          } finally {
+            idb.close()
+          }
+        })
         .catch(() => undefined)
     }
     if (token) {

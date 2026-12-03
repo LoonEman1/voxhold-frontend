@@ -2,6 +2,7 @@ import type { StreamCodec, StreamRendition } from '../domain/types'
 import type { HDRCaptureProbe } from './hdrCapabilities'
 import { clientDiagnostics } from '../platform/clientDiagnostics'
 import { startFrameClock } from './frameClock'
+import { isSDRFrame } from './videoColor'
 
 export interface StreamPublishPipeline {
   stream: MediaStream
@@ -237,6 +238,7 @@ function createFrameDrivenSDRPipeline(
   let lastTimestamp = Number.NEGATIVE_INFINITY
   let lastEmittedAt = 0
   let writing = false
+  let lastPicture: VideoFrame | null = null
 
   const reportFailure = (value: unknown) => {
     if (closed || failureReported) return
@@ -246,13 +248,19 @@ function createFrameDrivenSDRPipeline(
 
   // VideoFrame snapshots the canvas synchronously and the writer queues
   // writes in call order, so captured and repeated frames never reorder.
-  const emit = (timestamp: number, duration?: number) => {
-    if (writing) return Promise.resolve()
+  const emit = async (timestamp: number, duration?: number) => {
+    if (writing) return
     writing = true
-    const output = new VideoFrame(canvas, { timestamp, duration, alpha: 'discard' })
-    lastTimestamp = timestamp
-    lastEmittedAt = performance.now()
-    return writer.write(output).finally(() => { output.close(); writing = false })
+    let output: VideoFrame | null = null
+    try {
+      output = new VideoFrame(lastPicture ?? canvas, { timestamp, duration, alpha: 'discard' })
+      lastTimestamp = timestamp
+      lastEmittedAt = performance.now()
+      await writer.write(output)
+    } finally {
+      output?.close()
+      writing = false
+    }
   }
 
   const pump = async () => {
@@ -261,15 +269,22 @@ function createFrameDrivenSDRPipeline(
       if (sample.done || !sample.value) break
       const input = sample.value
       try {
-        // Follow resolution changes (resized window, switched surface)
-        // instead of stretching every frame into the initial size.
-        const frameWidth = input.displayWidth || canvas.width
-        const frameHeight = input.displayHeight || canvas.height
-        if (frameWidth !== canvas.width || frameHeight !== canvas.height) {
-          canvas.width = frameWidth
-          canvas.height = frameHeight
+        if (writing) continue
+        lastPicture?.close()
+        lastPicture = null
+        if (isSDRFrame(input)) {
+          lastPicture = new VideoFrame(input)
+        } else {
+          // Follow resolution changes (resized window, switched surface)
+          // instead of stretching every frame into the initial size.
+          const frameWidth = input.displayWidth || canvas.width
+          const frameHeight = input.displayHeight || canvas.height
+          if (frameWidth !== canvas.width || frameHeight !== canvas.height) {
+            canvas.width = frameWidth
+            canvas.height = frameHeight
+          }
+          context.drawImage(input, 0, 0, canvas.width, canvas.height)
         }
-        context.drawImage(input, 0, 0, canvas.width, canvas.height)
         hasPicture = true
         await emit(Math.max(input.timestamp, lastTimestamp + 1), input.duration ?? undefined)
       } finally {
@@ -281,7 +296,7 @@ function createFrameDrivenSDRPipeline(
   void pump().catch(reportFailure)
 
   const refresh = window.setInterval(() => {
-    if (closed || !hasPicture || performance.now() - lastEmittedAt < idleRefreshMs) return
+    if (closed || !hasPicture || writing || performance.now() - lastEmittedAt < idleRefreshMs) return
     const elapsedMicros = Math.max(1, Math.round((performance.now() - lastEmittedAt) * 1000))
     emit(lastTimestamp + elapsedMicros).catch(reportFailure)
   }, Math.max(16, Math.round(idleRefreshMs / 2)))
@@ -294,6 +309,8 @@ function createFrameDrivenSDRPipeline(
       if (closed) return
       closed = true
       window.clearInterval(refresh)
+      lastPicture?.close()
+      lastPicture = null
       void reader.cancel().catch(() => undefined)
       void writer.abort(new Error('SDR pipeline closed')).catch(() => undefined)
       processorTrack.stop()

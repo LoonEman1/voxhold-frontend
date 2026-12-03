@@ -14,6 +14,7 @@ import {
 } from '../services/streamSettings'
 import { detectHDRCapabilities, type HDRCapabilities } from '../services/hdrCapabilities'
 import { selectedStreamCodec, supportedStreamCodecs } from '../services/stream'
+import { detectedVirtualAudioMixer, refreshVirtualAudioMixerDetection } from '../services/screenCapture'
 import { Icon } from './Icon'
 import { Modal } from './Modal'
 
@@ -99,10 +100,12 @@ function LiveStreamSettingsDialog(props: StreamSettingsDialogProps) {
 
 function StreamSettingsFields({ open, busy, preferences, onChange, onClose, onStart, live = false, liveHasAudio, error, replacingViewer = false, onCheckEcho }: StreamSettingsDialogProps) {
   const [hdrCapabilities, setHDRCapabilities] = useState<HDRCapabilities | null>(null)
+  const [virtualMixer, setVirtualMixer] = useState<string | null>(() => detectedVirtualAudioMixer())
   useEffect(() => {
     if (!open || live) return
     let active = true
     void detectHDRCapabilities().then((value) => { if (active) setHDRCapabilities(value) })
+    void refreshVirtualAudioMixerDetection().then((mixer) => { if (active) setVirtualMixer(mixer) })
     return () => { active = false }
   }, [open, live])
   const supportedCodecs = supportedStreamCodecs()
@@ -136,8 +139,16 @@ function StreamSettingsFields({ open, busy, preferences, onChange, onClose, onSt
       <label><span>Кадры</span><select disabled={busy} value={preferences.frameRate} onChange={(event) => patch('frameRate', Number(event.target.value) as StreamPreferences['frameRate'])}>{STREAM_FRAME_RATES.map((fps) => <option value={fps} key={fps}>{fps} FPS</option>)}</select></label>
       <VideoBitrateField value={preferences.videoBitrateKbps} disabled={busy} onChange={(value) => patch('videoBitrateKbps', value)}/>
       <label><span>Звук трансляции</span><select value={preferences.audioBitrateKbps} disabled={busy || !preferences.includeAudio || live && liveHasAudio === false} onChange={(event) => patch('audioBitrateKbps', Number(event.target.value) as StreamPreferences['audioBitrateKbps'])}>{STREAM_AUDIO_BITRATES.map((rate) => <option value={rate} key={rate}>{rate} Кбит/с</option>)}</select></label>
+      <label><span>Захват звука</span><select disabled={live || busy || !preferences.includeAudio} value={preferences.audioIsolation} onChange={(event) => patch('audioIsolation', event.target.value as StreamPreferences['audioIsolation'])}><option value="auto">{virtualMixer ? 'Авто (защита от дублирования)' : 'Авто'}</option><option value="restrict">Исключать голос Voxhold</option><option value="endpoint">Совместимость с микшерами (FxSound, VoiceMeeter)</option></select></label>
       <label className="stream-audio-toggle"><input type="checkbox" disabled={live || busy} checked={preferences.includeAudio} onChange={(event) => patch('includeAudio', event.target.checked)}/><span>Передавать звук источника</span></label>
     </div>
+    {!live && preferences.includeAudio && (virtualMixer || preferences.audioIsolation === 'endpoint') && (
+      <p className="stream-warning">
+        {virtualMixer
+          ? `Обнаружен виртуальный микшер (${virtualMixer}): включён режим без дублирования звука. Чтобы зрители не слышали свои голоса, транслируйте окно игры или выберите физические наушники как устройство вывода в настройках голоса.`
+          : 'Режим совместимости с микшерами (FxSound, VoiceMeeter) предотвращает двоение звука. Чтобы избежать эха голосов, транслируйте отдельное окно игры или выберите физические наушники для вывода голоса.'}
+      </p>
+    )}
     {live && liveHasAudio !== false && onCheckEcho && <StreamEchoCheck disabled={busy} check={onCheckEcho}/>}
     {heavy && <p className="stream-warning">4K и 90+ FPS сильно нагружают процессор и исходящий канал: если картинка начнёт дёргаться, снизьте разрешение или частоту кадров.</p>}
     {hdrCapabilities && !hdrCapabilities.canPublishHDR && <p className="stream-warning">HDR отключён: {hdrCapabilities.reason}</p>}

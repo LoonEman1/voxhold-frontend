@@ -880,3 +880,36 @@ button.message-mention:hover { background: color-mix(in srgb, var(--violet) 30%,
 .voice-streams-heading > span { display: flex; align-items: center; gap: 8px; }
 .voice-streams-heading b { padding: 3px 7px; border-radius: 6px; color: var(--text); background: var(--surface-3); }
 .call-stream-tile.is-selected { border-color: var(--lime); }
+
+.channel-row,
+.header-action,
+.voice-participant,
+.call-stream-tile,
+.call-controls > button,
+.voice-dock__room { transition: background-color .16s ease, border-color .16s ease, color .16s ease, opacity .16s ease, transform .16s cubic-bezier(.22,1,.36,1); }
+.channel-row::before { transition: transform .16s cubic-bezier(.22,1,.36,1), opacity .16s ease; }
+.channel-row:active,
+.header-action:active,
+.voice-participant:active,
+.call-controls > button:active { transform: scale(.98); }
+.call-stream-tile { will-change: transform; }
+.call-stream-tile:hover { transform: translateY(-2px); }
+.voice-stage-status,
+.voice-stage-content { animation: voxFadeSlide .18s cubic-bezier(.22,1,.36,1); }
+@keyframes voxFadeSlide { from { opacity: 0; transform: translateY(4px); } to { opacity: 1; transform: none; } }
+@media (prefers-reduced-motion: reduce) {
+  .channel-row,
+  .channel-row::before,
+  .header-action,
+  .voice-participant,
+  .call-stream-tile,
+  .call-controls > button,
+  .voice-dock__room,
+  .members-sidebar,
+  .channel-sidebar,
+  .message,
+  .message__actions,
+  .message-panel { transition: none !important; }
+  .voice-stage-status,
+  .voice-stage-content { animation: none !important; }
+}

@@ -3,7 +3,7 @@ import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
 import type { ActiveStream } from '../domain/types'
 import type { StreamPreferences } from '../services/streamSettings'
 import type { StreamQualityStats } from '../services/stream'
-import { useLiveDuration } from '../hooks/useLiveDuration'
+import { LiveDuration } from './LiveDuration'
 import { useMediaPlayback } from '../hooks/useMediaPlayback'
 import { pictureInPictureAvailable, togglePictureInPicture } from '../lib/pictureInPicture'
 import { StreamVolumeControl } from './StreamVolumeControl'
@@ -26,6 +26,7 @@ interface PersistentStreamPlayerProps {
   channelName: string
   publisherName?: string
   preferences: StreamPreferences
+  outputDeviceId?: string
   quality?: StreamQualityStats | null
   onPreferencesChange: (value: StreamPreferences) => void
   onExpand: () => void
@@ -39,7 +40,7 @@ interface PersistentStreamPlayerProps {
 /** Cinema controls fade out after this long without input. */
 export const CINEMA_IDLE_MS = 2_500
 
-export function PersistentStreamPlayer({ onPlaybackRecovery, mode, stream, role, status, media, channelName, publisherName, preferences, quality: qualityOverride, onPreferencesChange, onExpand, onCollapse, onLeave, onOpenSettings, startInCinema = false, callControls, audioMuted = false, onToggleAudio }: PersistentStreamPlayerProps) {
+export function PersistentStreamPlayer({ onPlaybackRecovery, mode, stream, role, status, media, channelName, publisherName, preferences, outputDeviceId, quality: qualityOverride, onPreferencesChange, onExpand, onCollapse, onLeave, onOpenSettings, startInCinema = false, callControls, audioMuted = false, onToggleAudio }: PersistentStreamPlayerProps) {
   const quality = useStreamQuality(qualityOverride)
   const playerRef = useRef<HTMLElement>(null)
   useEffect(() => {
@@ -55,7 +56,6 @@ export function PersistentStreamPlayer({ onPlaybackRecovery, mode, stream, role,
   const [idle, setIdle] = useState(false)
   const controlsHoveredRef = useRef(false)
   const isPublisher = role === 'publisher'
-  const duration = useLiveDuration(stream?.started_at_ms)
   const canPictureInPicture = !isPublisher && pictureInPictureAvailable()
   const wantMuted = isPublisher || (preferences.playbackMuted || preferences.playbackVolume === 0)
   const gain = useStreamPlaybackGain(media, preferences.playbackVolume, isPublisher)
@@ -77,6 +77,12 @@ export function PersistentStreamPlayer({ onPlaybackRecovery, mode, stream, role,
     const video = videoRef.current
     if (video) video.volume = gain.elementVolume
   }, [gain.elementVolume, videoRef])
+
+  useEffect(() => {
+    const video = videoRef.current as (HTMLVideoElement & { setSinkId?: (id: string) => Promise<void> }) | null
+    if (!video || isPublisher || typeof video.setSinkId !== 'function') return
+    void video.setSinkId(outputDeviceId ?? '').catch(() => undefined)
+  }, [outputDeviceId, isPublisher, media, videoRef])
 
   const enterCinemaMode = useCallback(async () => {
     cinemaRequestedRef.current = true
@@ -249,7 +255,7 @@ export function PersistentStreamPlayer({ onPlaybackRecovery, mode, stream, role,
     </div>
     <footer className="stream-preview-player__footer">
       {gain.error && <span role="alert">{gain.error}</span>}
-      <div className="stream-preview-player__source"><b title={sourceName}>{sourceName}</b><small>{[duration, qualityLabel].filter(Boolean).join(' · ') || liveLabel}</small></div>
+      <div className="stream-preview-player__source"><b title={sourceName}>{sourceName}</b><small>{stream?.started_at_ms || qualityLabel ? <><LiveDuration startedAtMs={stream?.started_at_ms} suffix={qualityLabel ? ' · ' : undefined}/>{qualityLabel}</> : liveLabel}</small></div>
       <div className="stream-preview-player__actions">
         {isPublisher && onOpenSettings && <button type="button" onClick={onOpenSettings} aria-label="Настройки трансляции" title="Настройки трансляции"><Icon name="settings" size={18}/></button>}
         {stream?.has_audio && (!isPublisher || onToggleAudio) && volumeControl(true)}

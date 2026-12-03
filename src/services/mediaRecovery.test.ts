@@ -180,6 +180,20 @@ describe('DecodeWatchdog', () => {
     expect(watchdog.phaseName()).toBe('exhausted')
     watchdog.stop()
   })
+
+  it('ignores missing inbound stats while peer is still connecting', async () => {
+    let connState: RTCPeerConnectionState = 'connecting'
+    const watchdog = createWatchdog([], counters, { getConnectionState: () => connState })
+    watchdog.start()
+
+    await runTicks(8)
+    expect(counters.iceRestarts).toBe(0)
+
+    connState = 'connected'
+    await runTicks(6)
+    expect(counters.iceRestarts).toBe(1)
+    watchdog.stop()
+  })
 })
 
 describe('SignallingRecoveryCoordinator', () => {

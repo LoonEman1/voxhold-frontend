@@ -84,4 +84,39 @@ describe('BrowserP2PStreamPublisher', () => {
     expect(peer?.createOffer).toHaveBeenLastCalledWith({ iceRestart: true })
     publisher.close()
   })
+
+  it('isolates failing P2P viewers without tearing down healthy viewers', async () => {
+    const peers: FakePeerConnection[] = []
+    class MultiPeer extends FakePeerConnection {
+      constructor() {
+        super()
+        peers.push(this)
+        if (peers.length === 2) {
+          this.createOffer = vi.fn(async () => { throw new Error('viewer-2 offer failed') })
+        }
+      }
+    }
+    vi.stubGlobal('RTCPeerConnection', MultiPeer)
+    vi.stubGlobal('MediaStream', FakeMediaStream)
+    const offers: string[] = []
+    const onError = vi.fn()
+    const publisher = new BrowserP2PStreamPublisher({
+      localStream: new FakeMediaStream([new FakeTrack('video')]) as unknown as MediaStream,
+      preferences: DEFAULT_STREAM_PREFERENCES,
+      codec: 'vp8',
+      onOffer: (target, sdp) => offers.push(`${target}:${sdp}`),
+      onICECandidate: () => undefined,
+      onConnectionStateChange: () => undefined,
+      onError,
+    })
+
+    await publisher.addViewer('viewer-1')
+    await publisher.addViewer('viewer-2')
+
+    expect(offers).toEqual(['viewer-1:offer-1'])
+    expect(onError).not.toHaveBeenCalled()
+    expect(peers[0]?.connectionState).not.toBe('closed')
+    expect(peers[1]?.connectionState).toBe('closed')
+    publisher.close()
+  })
 })

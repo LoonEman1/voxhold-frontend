@@ -84,11 +84,10 @@ export function useMediaPlayback(options: UseMediaPlaybackOptions) {
     const resetHiddenStall = () => { if (document.visibilityState !== 'visible') stalledAt = null }
     document.addEventListener('visibilitychange', resetHiddenStall)
 
-    const tracks = (typeof media.getVideoTracks === 'function' ? media.getVideoTracks() : []) as MediaStreamTrack[]
-
+    const watchedTracks = new Set<MediaStreamTrack>()
     const markPlaying = () => {
       if (stalledAt !== null) { stallMs += performance.now() - stalledAt; stalledAt = null }
-      if (stateRef.current !== 'failed') setState('playing')
+      if (stateRef.current !== 'failed' && stateRef.current !== 'audio_blocked') setState('playing')
     }
     const markStalled = () => {
       waiting = true
@@ -103,6 +102,26 @@ export function useMediaPlayback(options: UseMediaPlaybackOptions) {
       if (video.paused) void video.play().catch(() => undefined)
     }
     const markFailed = () => setState('failed')
+    const syncTrackListeners = () => {
+      const current = (typeof media.getVideoTracks === 'function' ? media.getVideoTracks() : []) as MediaStreamTrack[]
+      const currentSet = new Set(current)
+      for (const track of watchedTracks) {
+        if (!currentSet.has(track)) {
+          track.removeEventListener('ended', onTrackEnded)
+          track.removeEventListener('mute', onTrackEnded)
+          track.removeEventListener('unmute', onTrackUnmuted)
+          watchedTracks.delete(track)
+        }
+      }
+      for (const track of current) {
+        if (!watchedTracks.has(track)) {
+          track.addEventListener('ended', onTrackEnded)
+          track.addEventListener('mute', onTrackEnded)
+          track.addEventListener('unmute', onTrackUnmuted)
+          watchedTracks.add(track)
+        }
+      }
+    }
     video.addEventListener('loadedmetadata', markPlaying)
     video.addEventListener('loadeddata', loadedData)
     video.addEventListener('canplay', markPlaying)
@@ -110,10 +129,10 @@ export function useMediaPlayback(options: UseMediaPlaybackOptions) {
     video.addEventListener('waiting', markStalled)
     video.addEventListener('stalled', markStalled)
     video.addEventListener('error', markFailed)
-    for (const track of tracks) {
-      track.addEventListener('ended', onTrackEnded)
-      track.addEventListener('mute', onTrackEnded)
-      track.addEventListener('unmute', onTrackUnmuted)
+    syncTrackListeners()
+    const trackEvents = ['addtrack', 'removetrack', 'voxhold:tracks-changed']
+    if (typeof media.addEventListener === 'function') {
+      for (const name of trackEvents) media.addEventListener(name, syncTrackListeners)
     }
     const timer = options.role === 'viewer' ? window.setInterval(() => {
       if (document.visibilityState !== 'visible') { progressAt = performance.now(); return }
@@ -157,11 +176,15 @@ export function useMediaPlayback(options: UseMediaPlaybackOptions) {
       video.removeEventListener('waiting', markStalled)
       video.removeEventListener('stalled', markStalled)
       video.removeEventListener('error', markFailed)
-      for (const track of tracks) {
+      if (typeof media.removeEventListener === 'function') {
+        for (const name of trackEvents) media.removeEventListener(name, syncTrackListeners)
+      }
+      for (const track of watchedTracks) {
         track.removeEventListener('ended', onTrackEnded)
         track.removeEventListener('mute', onTrackEnded)
         track.removeEventListener('unmute', onTrackUnmuted)
       }
+      watchedTracks.clear()
       if (video.srcObject === media) video.srcObject = null
     }
   }, [media, options.role])
@@ -179,7 +202,7 @@ export function useMediaPlayback(options: UseMediaPlaybackOptions) {
         muted,
         ...contextRef.current,
       })
-      if (stateRef.current !== 'failed') setState('playing')
+      if (stateRef.current !== 'failed' && stateRef.current !== 'audio_blocked') setState('playing')
     }).catch((error: unknown) => {
       if (cancelled) return
       const name = error instanceof DOMException ? error.name : typeof error
@@ -193,15 +216,18 @@ export function useMediaPlayback(options: UseMediaPlaybackOptions) {
           // Show the picture immediately without sound and surface the
           // explicit "enable audio" action.
           video.muted = true
+          stateRef.current = 'audio_blocked'
           setMuted(true)
           setState('audio_blocked')
           void video.play().catch(() => undefined)
         } else {
+          stateRef.current = 'audio_blocked'
           setState('audio_blocked')
         }
         return
       }
       if (error instanceof DOMException && error.name === 'AbortError') return
+      stateRef.current = 'failed'
       setState('failed')
     })
     return () => { cancelled = true }
@@ -210,6 +236,7 @@ export function useMediaPlayback(options: UseMediaPlaybackOptions) {
   /** Must be called directly from a user click handler to satisfy autoplay policy. */
   const enableAudio = useCallback(() => {
     const video = videoRef.current
+    stateRef.current = 'loading'
     setMuted(false)
     if (!video) return
     video.muted = false
@@ -218,6 +245,7 @@ export function useMediaPlayback(options: UseMediaPlaybackOptions) {
         role: options.role,
         error_name: error instanceof Error ? error.name : typeof error,
       })
+      stateRef.current = 'audio_blocked'
       setState('audio_blocked')
     })
   }, [options.role])

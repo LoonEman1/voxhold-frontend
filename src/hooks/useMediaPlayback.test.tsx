@@ -65,4 +65,20 @@ describe('stream element recovery', () => {
     expect(recover).not.toHaveBeenCalled()
     expect(HTMLMediaElement.prototype.play).toHaveBeenCalledTimes(1)
   })
+
+  it('preserves audio_blocked state across subsequent playing events', async () => {
+    vi.spyOn(HTMLMediaElement.prototype, 'play')
+      .mockRejectedValueOnce(new DOMException('blocked', 'NotAllowedError'))
+      .mockResolvedValue(undefined)
+    function AudioState() {
+      const { videoRef, state, muted, attach } = useMediaPlayback({ role: 'viewer', muted: false })
+      return <><button onClick={() => attach(media)}>Attach</button><video ref={videoRef}/><output data-testid="state">{`${state}:${String(muted)}`}</output></>
+    }
+    const { container, getByTestId } = render(<AudioState/>)
+    fireEvent.click(container.querySelector('button')!)
+    await act(async () => {})
+    expect(getByTestId('state').textContent).toBe('audio_blocked:true')
+    act(() => { container.querySelector('video')!.dispatchEvent(new Event('playing')) })
+    expect(getByTestId('state').textContent).toBe('audio_blocked:true')
+  })
 })

@@ -3,7 +3,8 @@ import type { VoxholdApi } from '../services/api'
 import { ChannelHistoryStore, EMPTY_HISTORY } from '../services/channelHistory'
 
 export function useChannelHistory(api: VoxholdApi, token: string | null, serverId: number | null, channelId: number | null, userId: number) {
-  const store = useMemo(() => new ChannelHistoryStore(api, token ?? '', userId), [api, token, userId])
+  const store = useMemo(() => new ChannelHistoryStore(api, '', userId), [api, userId])
+  store.setToken(token ?? '')
   useEffect(() => store.retain(), [store])
   if (serverId && channelId) store.entry(serverId, channelId)
   const subscribe = useCallback((listener: () => void) => serverId && channelId ? store.subscribe(serverId, channelId, listener) : () => {}, [store, serverId, channelId])

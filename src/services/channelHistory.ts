@@ -118,6 +118,9 @@ export class ChannelHistoryStore {
       else localStorage.removeItem(this.storageKey)
     } catch { /* The in-memory outbox remains authoritative when storage is unavailable. */ }
   }
+  setToken(token: string) {
+    this.token = token
+  }
   retain() {
     this.mounts++
     if (this.token) for (const [channelId, entry] of this.entries) {

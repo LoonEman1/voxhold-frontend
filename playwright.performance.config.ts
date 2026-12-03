@@ -17,7 +17,7 @@ export default defineConfig({
     trace: 'retain-on-failure',
   },
   webServer: {
-    command: `"${process.execPath}" node_modules/vite/bin/vite.js --host 127.0.0.1 --port ${new URL(baseURL).port} --strictPort`,
+    command: `"${process.execPath}" node_modules/vite/bin/vite.js --host 127.0.0.1 --port ${new URL(baseURL).port} --strictPort --bypass-lock`,
     url: `${baseURL}/e2e/fixtures/performance.html`,
     reuseExistingServer: false,
   },
