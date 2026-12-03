@@ -6,9 +6,11 @@ import type { VoxholdApi } from '../services/api'
 // One snapshot request per server generation. A live mutation crossing a read
 // invalidates that read and causes one fresh snapshot, without polling.
 export function useServerMembers(api: VoxholdApi, token: string | null, serverId: number | null, onError: (error: unknown, message: string) => void) {
-  const key = `${token ?? ''}:${serverId ?? ''}`
+  const key = String(serverId ?? '')
   const context = useRef({ key, token, serverId, revision: 0, controller: new AbortController(), flight: null as Promise<void> | null })
+  const hadToken = !!context.current.token
   if (context.current.key !== key) context.current = { key, token, serverId, revision: 0, controller: new AbortController(), flight: null }
+  else context.current.token = token
   const [state, setState] = useState({ key, members: [] as ServerMember[] })
   const setMembers = useCallback((update: SetStateAction<ServerMember[]>) => {
     const source = context.current
@@ -43,10 +45,15 @@ export function useServerMembers(api: VoxholdApi, token: string | null, serverId
   }, [api, onError])
   useEffect(() => {
     // StrictMode replays setup after cleanup using the same render.
-    if (context.current.controller.signal.aborted) context.current = { key, token, serverId, revision: 0, controller: new AbortController(), flight: null }
+    if (context.current.controller.signal.aborted) context.current = { key, token: context.current.token, serverId, revision: 0, controller: new AbortController(), flight: null }
     const source = context.current
-    void refreshMembers(false)
+    if (source.token) void refreshMembers(false)
     return () => { source.controller.abort() }
-  }, [refreshMembers, key, token, serverId])
+  }, [refreshMembers, key, serverId])
+  useEffect(() => {
+    if (!hadToken && token && context.current.key === key) {
+      void refreshMembers(false)
+    }
+  }, [hadToken, token, key, refreshMembers])
   return { members: state.key === key ? state.members : [], setMembers, refreshMembers }
 }

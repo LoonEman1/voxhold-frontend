@@ -93,7 +93,6 @@ export class DecodeWatchdog {
   private resetStalls() {
     this.bytesStalled = 0
     this.framesStalled = 0
-    this.lastBytes = null
     this.lastFrames = null
     if (this.phase !== 'idle' && this.phase !== 'exhausted') this.phase = 'healthy'
     this.keyframeTimestamps = []
@@ -118,6 +117,8 @@ export class DecodeWatchdog {
     if (generation !== this.generation || this.timer === null) return
     const now = performance.now()
     if (!sample) {
+      const state = this.options.getConnectionState?.()
+      if (state === 'new' || state === 'connecting') return
       this.missingSamples += 1
       if (this.missingSamples >= (this.options.bytesStallSamples ?? BYTES_STALL_SAMPLES) + 2) this.triggerIceRecovery(now)
       return

@@ -12,7 +12,7 @@ export default defineConfig({
     },
   },
   webServer: {
-    command: `"${process.execPath}" node_modules/vite/bin/vite.js --host 127.0.0.1 --port 4191 --strictPort`,
+    command: `"${process.execPath}" node_modules/vite/bin/vite.js --host 127.0.0.1 --port 4191 --strictPort --bypass-lock`,
     url: 'http://127.0.0.1:4191/e2e/fixtures/e2ee-audio.html', reuseExistingServer: false,
   },
 })

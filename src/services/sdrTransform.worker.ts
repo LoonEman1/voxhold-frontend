@@ -28,10 +28,16 @@ self.onmessage = async ({ data }: MessageEvent<TransformRequest>) => {
       if (writing) return
       writing = true
       writeStartedAt = performance.now()
-      const output = new VideoFrame(lastPicture ?? canvas, { timestamp: Math.max(timestamp, lastTimestamp + 1), duration, alpha: 'discard' })
-      lastTimestamp = output.timestamp
-      lastEmittedAt = performance.now()
-      try { await writer!.write(output) } finally { output.close(); writing = false }
+      let output: VideoFrame | null = null
+      try {
+        output = new VideoFrame(lastPicture ?? canvas, { timestamp: Math.max(timestamp, lastTimestamp + 1), duration, alpha: 'discard' })
+        lastTimestamp = output.timestamp
+        lastEmittedAt = performance.now()
+        await writer!.write(output)
+      } finally {
+        output?.close()
+        writing = false
+      }
     }
     self.postMessage({ type: 'ready' })
     refresh = setInterval(() => {

@@ -45,7 +45,10 @@ class AvatarCache {
       if (controller.signal.aborted) return
       if (entry.url) URL.revokeObjectURL(entry.url)
       entry.url = URL.createObjectURL(safeImageBlob(blob))
-    }).catch(() => { /* Initials remain for inaccessible images. */ }).finally(() => {
+    }).catch(() => {
+      // Initials remain for inaccessible images; allow retry on next mount/update.
+      entry.version = undefined
+    }).finally(() => {
       if (controller.signal.aborted) return
       entry.request = undefined
       entry.listeners.forEach((listener) => listener())

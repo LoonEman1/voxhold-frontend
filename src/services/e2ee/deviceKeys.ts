@@ -46,9 +46,18 @@ export class IndexedDBStore implements E2EEStore {
         opening.result.createObjectStore(SEEN, { keyPath: 'userId' })
       }
       opening.onsuccess = () => resolve(opening.result)
-      opening.onerror = () => reject(opening.error ?? new Error('IndexedDB is unavailable'))
+      opening.onerror = () => {
+        this.database = null
+        reject(opening.error ?? new Error('IndexedDB is unavailable'))
+      }
     })
     return this.database
+  }
+
+  close() {
+    const current = this.database
+    this.database = null
+    void current?.then((db) => db.close()).catch(() => undefined)
   }
 
   private async store(name: string, mode: IDBTransactionMode) {

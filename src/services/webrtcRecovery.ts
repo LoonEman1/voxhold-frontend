@@ -21,6 +21,7 @@ export class WebRTCRecoveryController {
   private timer: number | null = null
   private generation = 0
   private running = false
+  private immediateRestarts = 0
 
   constructor(
     private readonly delays = [500, 1500, 3000, 5000, 10000, 15000],
@@ -32,8 +33,10 @@ export class WebRTCRecoveryController {
     attempt: () => Promise<void> | void,
     exhausted: () => void,
   ) {
-    if (this.running && !immediate) return
-    this.stop()
+    if (this.running && (!immediate || this.immediateRestarts >= 2)) return
+    if (immediate && this.running) this.immediateRestarts += 1
+    else if (immediate) this.immediateRestarts = 1
+    this.clearTimer()
     this.running = true
     const generation = this.generation
     const delays = immediate
@@ -62,10 +65,15 @@ export class WebRTCRecoveryController {
     run(0)
   }
 
-  stop() {
+  private clearTimer() {
     this.generation += 1
     this.running = false
     if (this.timer !== null) window.clearTimeout(this.timer)
     this.timer = null
+  }
+
+  stop() {
+    this.immediateRestarts = 0
+    this.clearTimer()
   }
 }

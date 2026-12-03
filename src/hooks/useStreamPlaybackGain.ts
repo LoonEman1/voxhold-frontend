@@ -30,7 +30,7 @@ export function useStreamPlaybackGain(media: MediaStream | null, volume: number,
     if (publisher || !media || typeof media.getAudioTracks !== 'function') return
     if (!mixer.current && volume > 100 && media.getAudioTracks().length) {
       try {
-        const current = new StreamAudioGain(media, volume)
+        const current = new StreamAudioGain(media, volume, { remote: true })
         mixer.current = current; setProcessed({ input: media, stream: current.stream }); setBlocked(current.suspended)
         void current.resume().then(() => { if (mixer.current === current) setBlocked(false) }).catch(() => { if (mixer.current === current) setBlocked(true) })
       } catch { setError('Не удалось усилить звук. Сохранили обычную громкость.'); return }

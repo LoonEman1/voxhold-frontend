@@ -62,3 +62,37 @@ it('removes all timers and lifecycle listeners on close', async () => {
   await vi.advanceTimersByTimeAsync(100_000)
   expect(Socket.latest).toBe(old); expect(state).not.toHaveBeenCalled(); expect(vi.getTimerCount()).toBe(0)
 })
+it('sends auth.refresh in-place on updateToken and uses new token on reconnect', () => {
+  const current = Socket.latest
+  client.updateToken('next-token')
+  expect(JSON.parse(current.sent.at(-1)!)).toMatchObject({ type: 'auth.refresh', data: { token: 'next-token' } })
+  current.close(1006)
+  vi.advanceTimersByTime(1_000)
+  Socket.latest.readyState = Socket.OPEN
+  Socket.latest.dispatchEvent(new Event('open'))
+  expect(JSON.parse(Socket.latest.sent.at(-1)!)).toMatchObject({ type: 'auth', data: { token: 'next-token' } })
+})
+it('abandons a hung connecting socket that never completes ready handshake', () => {
+  const hung = Socket.latest
+  hung.close(1006)
+  vi.advanceTimersByTime(1_000)
+  const next = Socket.latest
+  expect(next).not.toBe(hung)
+  state.mockClear()
+  vi.advanceTimersByTime(12_000)
+  expect(state).toHaveBeenCalledWith('offline')
+  expect(next.readyState).toBe(3)
+})
+it('reconnects immediately with the new token when updateToken arrives after a 1008 auth close', () => {
+  const revoked = Socket.latest
+  revoked.close(1008, 'session expired or revoked')
+  vi.advanceTimersByTime(10_000)
+  expect(Socket.latest).toBe(revoked)
+
+  client.updateToken('rotated-token')
+  const replacement = Socket.latest
+  expect(replacement).not.toBe(revoked)
+  replacement.readyState = Socket.OPEN
+  replacement.dispatchEvent(new Event('open'))
+  expect(JSON.parse(replacement.sent.at(-1)!)).toMatchObject({ type: 'auth', data: { token: 'rotated-token' } })
+})

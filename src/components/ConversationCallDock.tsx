@@ -18,7 +18,14 @@ function RemoteMedia({ stream, name, deaf, preferences, mixer, encrypted = false
   const hasVideo = stream.getVideoTracks().some((t) => t.readyState === 'live')
   useEffect(() => { const element = audio.current; if (!element) return; element.srcObject = stream; void element.play().then(() => setBlocked(false)).catch(() => setBlocked(true)); return () => { mixer.remove(element); element.pause(); element.srcObject = null } }, [stream, mixer])
   useEffect(() => { const element = audio.current; if (!element) return; mixer.setVolume(element, stream, preferences.outputVolume / 100); if ('setSinkId' in element) void element.setSinkId(preferences.outputDeviceId).catch(() => undefined) }, [stream, mixer, preferences.outputVolume, preferences.outputDeviceId])
-  useEffect(() => { const element = video.current; if (!element) return; element.srcObject = stream; void element.play().catch(() => undefined); return () => { element.srcObject = null } }, [stream, hasVideo])
+  useEffect(() => {
+    const element = video.current
+    if (!element) return
+    const tracks = stream.getVideoTracks()
+    element.srcObject = tracks.length ? new MediaStream(tracks) : null
+    void element.play().catch(() => undefined)
+    return () => { element.srcObject = null }
+  }, [stream, hasVideo])
   return <div><audio ref={audio} autoPlay muted={deaf}/>{hasVideo && <><span>{name} · Демонстрация экрана{encrypted ? ' (видео не шифруется сквозным шифрованием)' : ''}</span><video ref={video} autoPlay playsInline muted controls/></>}{blocked && <button onClick={() => { mixer.resume(); void audio.current?.play().then(() => setBlocked(false)).catch(() => setBlocked(true)) }}>Включить звук {name}</button>}</div>
 }
 function LocalScreenPreview({ stream }: { stream: MediaStream }) {

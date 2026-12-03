@@ -173,7 +173,6 @@ export class BrowserVoiceInput {
     // Second attempt: default input without the exact deviceId constraint.
     if (await this.tryRebuild({ ...preferences, inputDeviceId: '' })) return
     clientDiagnostics.record('media', 'voice_input_unavailable', 'error')
-    this.enabled = true
     if (this.chain) this.chain.track.enabled = false
     this.options.onUnavailable?.()
   }
@@ -313,6 +312,7 @@ export class BrowserVoiceInput {
         const gain = context.createGain()
         const analyser = worklet ? null : context.createAnalyser()
         const destination = context.createMediaStreamDestination()
+        destination.channelCount = 1
         if (gate) {
           // Starts closed so background noise never leaks before the first
           // metering tick opens it.
@@ -330,7 +330,13 @@ export class BrowserVoiceInput {
         if (gate) gate.connect(gain)
         gain.connect(analyser ?? destination)
         analyser?.connect(destination)
-        if (context.state === 'suspended') await context.resume()
+        if (context.state === 'suspended') {
+          let timer: ReturnType<typeof setTimeout> | undefined
+          await Promise.race([
+            context.resume(),
+            new Promise<void>((resolve) => { timer = setTimeout(resolve, 500) }),
+          ]).finally(() => { if (timer !== undefined) clearTimeout(timer) })
+        }
 
         const track = destination.stream.getAudioTracks()[0]
         if (!track) throw new Error('Не удалось подготовить аудиодорожку')

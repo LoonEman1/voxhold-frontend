@@ -27,6 +27,13 @@ export type StreamDynamicRangePreference = 'auto' | 'sdr' | 'hdr'
  * motion: games and video keep smooth motion, resolution adapts instead.
  */
 export type StreamContent = 'detail' | 'motion'
+/**
+ * auto: disables restrictOwnAudio when virtual audio mixers (FxSound, VoiceMeeter)
+ *   are detected so Windows does not capture all render endpoints and double game audio.
+ * restrict: always requests restrictOwnAudio: true (Chromium excludes Voxhold playback).
+ * endpoint: requests restrictOwnAudio: false (single-endpoint loopback for virtual mixers).
+ */
+export type StreamAudioIsolation = 'auto' | 'restrict' | 'endpoint'
 
 export interface StreamPreferences {
   mode: StreamMode
@@ -37,6 +44,7 @@ export interface StreamPreferences {
   frameRate: StreamFrameRate
   videoBitrateKbps: StreamVideoBitrate
   includeAudio: boolean
+  audioIsolation: StreamAudioIsolation
   audioBitrateKbps: StreamAudioBitrate
   publishVolume: number
   playbackMuted: boolean
@@ -52,6 +60,7 @@ export const DEFAULT_STREAM_PREFERENCES: StreamPreferences = {
   frameRate: 30,
   videoBitrateKbps: 6000,
   includeAudio: true,
+  audioIsolation: 'auto',
   audioBitrateKbps: 128,
   publishVolume: 100,
   playbackMuted: false,
@@ -105,6 +114,9 @@ export function normalizeStreamPreferences(value: unknown): StreamPreferences {
       : DEFAULT_STREAM_PREFERENCES.frameRate,
     videoBitrateKbps: normalizeStreamVideoBitrate(source.videoBitrateKbps),
     includeAudio: source.includeAudio !== false,
+    audioIsolation: source.audioIsolation === 'restrict' || source.audioIsolation === 'endpoint'
+      ? source.audioIsolation
+      : DEFAULT_STREAM_PREFERENCES.audioIsolation,
     audioBitrateKbps: STREAM_AUDIO_BITRATES.includes(source.audioBitrateKbps as StreamAudioBitrate)
       ? source.audioBitrateKbps as StreamAudioBitrate
       : DEFAULT_STREAM_PREFERENCES.audioBitrateKbps,

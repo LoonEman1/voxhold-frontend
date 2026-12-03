@@ -3,7 +3,7 @@ import { useEffect } from 'react'
 import type { ActiveStream } from '../domain/types'
 import type { StreamPreferences } from '../services/streamSettings'
 import type { StreamQualityStats } from '../services/stream'
-import { useLiveDuration } from '../hooks/useLiveDuration'
+import { LiveDuration } from './LiveDuration'
 import { viewerLabel } from '../lib/format'
 import { useMediaPlayback } from '../hooks/useMediaPlayback'
 import { useStreamPlaybackGain } from '../hooks/useStreamPlaybackGain'
@@ -26,6 +26,7 @@ interface StreamPanelProps {
   error: string
   media: MediaStream | null
   preferences: StreamPreferences
+  outputDeviceId?: string
   quality?: StreamQualityStats | null
   audioMuted?: boolean
   onPreferencesChange: (value: StreamPreferences) => void
@@ -38,13 +39,12 @@ interface StreamPanelProps {
   onToggleAudio?: () => void
 }
 
-export function StreamPanel({ tile = false, onPlaybackRecovery, stream, currentUserId, publisherName, voiceActive, watchBlockedReason, status, error, media, preferences, quality: qualityOverride, audioMuted = false, onPreferencesChange, onOpenSettings, onWatch, onLeave, onExpand, onFullscreen, onToggleAudio }: StreamPanelProps) {
+export function StreamPanel({ tile = false, onPlaybackRecovery, stream, currentUserId, publisherName, voiceActive, watchBlockedReason, status, error, media, preferences, outputDeviceId, quality: qualityOverride, audioMuted = false, onPreferencesChange, onOpenSettings, onWatch, onLeave, onExpand, onFullscreen, onToggleAudio }: StreamPanelProps) {
   const quality = useStreamQuality(qualityOverride)
   const pendingPublisher = !stream && !!media
   const isPublisher = pendingPublisher || stream?.publisher_user_id === currentUserId
-  const duration = useLiveDuration(stream?.started_at_ms)
   const gain = useStreamPlaybackGain(media, preferences.playbackVolume, !!isPublisher)
-  const { videoRef, state: playbackState, attach, enableAudio } = useMediaPlayback({
+  const { videoRef, state: playbackState, muted, attach, enableAudio } = useMediaPlayback({
     role: isPublisher ? 'publisher' : 'viewer',
     muted: !!isPublisher || (preferences.playbackMuted || preferences.playbackVolume === 0),
     recovering: status === 'signaling',
@@ -61,6 +61,12 @@ export function StreamPanel({ tile = false, onPlaybackRecovery, stream, currentU
     const video = videoRef.current
     if (video) video.volume = gain.elementVolume
   }, [gain.elementVolume, videoRef])
+
+  useEffect(() => {
+    const video = videoRef.current as (HTMLVideoElement & { setSinkId?: (id: string) => Promise<void> }) | null
+    if (!video || isPublisher || typeof video.setSinkId !== 'function') return
+    void video.setSinkId(outputDeviceId ?? '').catch(() => undefined)
+  }, [outputDeviceId, isPublisher, media, videoRef])
 
   if (!stream && !pendingPublisher) {
     if (!error) return null
@@ -97,12 +103,12 @@ export function StreamPanel({ tile = false, onPlaybackRecovery, stream, currentU
     ? 'Вы показываете экран'
     : publisherName ? `${publisherName} показывает экран` : 'Трансляция экрана'
   const subtitle = stream
-    ? [viewerLabel(stream.viewer_count), duration].filter(Boolean).join(' · ')
+    ? <>{viewerLabel(stream.viewer_count)}<LiveDuration startedAtMs={stream.started_at_ms} prefix=" · "/></>
     : 'Подключение трансляции…'
 
   if (tile) return <section className={`call-stream-tile ${isPublisher || watching ? 'is-selected' : ''}`} aria-label={title}>
     <button className="call-stream-tile__preview" type="button" disabled={!media && (!voiceActive || watching)} onClick={media ? onExpand : onWatch} aria-label={media ? `Развернуть: ${title}` : watching ? 'Подключаем трансляцию' : `Смотреть: ${title}`}>
-      {media ? <video ref={videoRef} autoPlay playsInline muted={!!isPublisher || (preferences.playbackMuted || preferences.playbackVolume === 0)}/> : <span className="call-stream-tile__placeholder"><Icon name="monitor" size={38}/><b>{watching ? 'Подключаемся…' : 'Смотреть трансляцию'}</b><small>{watchBlockedReason ?? (voiceActive ? 'Нажмите, чтобы присоединиться' : 'Подключитесь к каналу для просмотра')}</small></span>}
+      {media ? <video ref={videoRef} autoPlay playsInline muted={muted}/> : <span className="call-stream-tile__placeholder"><Icon name="monitor" size={38}/><b>{watching ? 'Подключаемся…' : 'Смотреть трансляцию'}</b><small>{watchBlockedReason ?? (voiceActive ? 'Нажмите, чтобы присоединиться' : 'Подключитесь к каналу для просмотра')}</small></span>}
       <span className="call-stream-tile__live"><i/>{stream ? 'В ЭФИРЕ' : 'ЗАПУСК'}</span>
       {media && <span className="call-stream-tile__expand"><Icon name="maximize" size={22}/>Развернуть</span>}
     </button>
@@ -127,7 +133,7 @@ export function StreamPanel({ tile = false, onPlaybackRecovery, stream, currentU
     </header>
 
     {media && <div className="stream-video" onClick={(event) => { if (event.target === videoRef.current) onExpand() }} onDoubleClick={onFullscreen ?? onExpand}>
-      <video ref={videoRef} autoPlay playsInline muted={!!isPublisher || (preferences.playbackMuted || preferences.playbackVolume === 0)} controls={false}/>
+      <video ref={videoRef} autoPlay playsInline muted={muted} controls={false}/>
       <span>{liveLabel}</span>
       {!isPublisher && (playbackState === 'audio_blocked' || gain.blocked) && (
         <div className="stream-audio-blocked-overlay">

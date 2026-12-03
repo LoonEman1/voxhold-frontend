@@ -1,3 +1,42 @@
+# Voxhold Frontend 2.7.3
+
+Патч звука трансляций, производительности медиа, стабильности переподключения
+и обновления зависимостей. Сначала обновите бэкенд до 2.7.3, затем фронтенд
+2.7.3 (последняя миграция — **000042**).
+
+- **Устранено дублирование звука на стриме при работе виртуальных микшеров**
+  (**FxSound**, **VoiceMeeter**, **VB-Audio**, **SteelSeries Sonar**, **Wave
+  Link**, **Virtual Audio Cable**): добавлено автоопределение микшеров и
+  переключатель «Захват звука» (`auto` / `restrict` / `endpoint`) в настройках
+  трансляции — в режиме `auto` отключается `restrictOwnAudio` (Windows Process
+  Loopback), чтобы системный звук не захватывался дважды.
+- **Звук и медиаплеер**: исправлено усиление звука >100% для зрителей в
+  Chromium (`StreamAudioGain`), сохранение состояния `audio_blocked`, маршрутизация
+  `outputDeviceId` для плееров (`setSinkId`), разделение видео/аудио в личных
+  звонках, сохранение mute при переподключении микрофона, ленивый анализатор
+  громкости и автопауза `AudioContext` для звуков интерфейса.
+- **Стабильность при плохой сети и ротации токена**: обновление токена в живом
+  WebSocket без разрыва голоса и стрима (`auth.refresh`), мгновенное
+  переподключение после `1008` при межвкладочной гонке ротации, таймаут
+  рукопожатия WS (12 с), изоляция ошибок отдельных P2P-зрителей, таймаут
+  rewatch и защита `DecodeWatchdog` во время `connecting`.
+- **Видео-пайплайн и отзывчивость интерфейса**: пропуск тяжелой проверки HDR
+  на SDR-мониторах, освобождение `VideoFrame` в `try/finally`, zero-copy путь
+  для SDR-кадров, вынесенный компонент `LiveDuration` без лишних перерисовок и
+  плавные GPU-переходы с поддержкой `prefers-reduced-motion`.
+- **Зависимости**: обновлены npm-пакеты (`@tanstack/react-virtual` 3.14.32,
+  `vite` 8.4.1, `vitest` 5.1.2, `eslint` 10.16.0, `typescript-eslint` 8.74.0,
+  `@playwright/test` 1.65.2, `@testing-library/jest-dom` 8.0.0, `jsdom` 31.0.1
+  и связанные пакеты).
+
+English: fix stream audio doubling when using virtual mixers (FxSound,
+VoiceMeeter, VB-Audio) via automatic isolation detection, fix Chromium >100%
+viewer gain and voice hot-mic/playback races, keep calls and WS alive across
+token rotation (`auth.refresh` + `1008` reconnect), optimize SDR capture and
+React renders, add reduced-motion-safe transitions, and update npm dependencies.
+
+[Фронтенд-ПР #135](https://github.com/LoonEman1/voxhold-frontend/pull/135)
+
 # Voxhold Frontend 2.7.2
 
 Патч входа, голосового подключения и диагностики трансляций. Сначала
