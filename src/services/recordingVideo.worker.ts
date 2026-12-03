@@ -20,8 +20,14 @@ self.onmessage = async ({ data }: MessageEvent<{ writable?: WritableStream<Video
     setInterval(() => {
       if (!writer || writing) return
       writing = true
-      const frame = new VideoFrame(canvas, { timestamp: Math.round((performance.now() - started) * 1000), alpha: 'discard' })
-      void writer.write(frame).catch(() => self.postMessage('error')).finally(() => { frame.close(); writing = false })
+      let frame: VideoFrame | null = null
+      try {
+        frame = new VideoFrame(canvas, { timestamp: Math.round((performance.now() - started) * 1000), alpha: 'discard' })
+      } catch {
+        writing = false
+        return
+      }
+      void writer.write(frame).catch(() => self.postMessage('error')).finally(() => { frame?.close(); writing = false })
     }, 1000 / 24)
     self.postMessage('ready')
     return

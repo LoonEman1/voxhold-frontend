@@ -255,7 +255,7 @@ export function WorkspacePage({ api, realtimeBaseUrl }: WorkspaceProps) {
   useEffect(() => () => {
     counterTimersRef.current.forEach((timer) => window.clearTimeout(timer)); counterTimersRef.current.clear()
     counterRequestsRef.current.forEach((request) => request.abort()); counterRequestsRef.current.clear()
-  }, [token])
+  }, [])
   const recordingMerge = recording.merge
   const recordingSyncRef = useRef(recording.retry); recordingSyncRef.current = recording.retry
   const voicePreferencesRef = useRef(voicePreferences)
@@ -275,6 +275,7 @@ export function WorkspacePage({ api, realtimeBaseUrl }: WorkspaceProps) {
   const p2pStreamViewerRef = useRef<BrowserP2PStreamViewer | null>(null)
   const streamDynamicRangeRef = useRef<StreamDynamicRange>('sdr')
   const pendingStreamRewatchRef = useRef<{ forceSDR: boolean; requestId?: string; publisherId?: string } | null>(null)
+  const rewatchTimerRef = useRef<number | null>(null)
   const streamPublisherWaitRef = useRef<number | null>(null)
   const streamWatchActionRef = useRef<(forceSDR: boolean, rewatch: boolean, restoring?: boolean, publisherId?: string) => Promise<void>>(async () => {})
 	const streamStartActionRef = useRef<(restoring?: boolean) => void>(() => undefined)
@@ -295,6 +296,8 @@ export function WorkspacePage({ api, realtimeBaseUrl }: WorkspaceProps) {
   const messageTargetRef = useRef<MessageTarget | null>(messageTarget)
   const syncLatestRef = useRef<() => void>(() => undefined)
   const syncPinsRef = useRef<() => void>(() => undefined)
+  const webrtcConfigServiceRef = useRef<ReturnType<typeof createWebRTCConfigService> | null>(null)
+  const webrtcConfigServiceApiRef = useRef<VoxholdApi | null>(null)
   const webrtcConfigPromiseRef = useRef<Promise<{ configuration: RTCConfiguration; degraded: boolean }> | null>(null)
   const webrtcConfigRef = useRef<RTCConfiguration | null>(null)
   const voiceInputRef = useRef<BrowserVoiceInput | null>(null)
@@ -412,10 +415,14 @@ export function WorkspacePage({ api, realtimeBaseUrl }: WorkspaceProps) {
   // The backend is the single runtime source of ICE configuration. Media start
   // awaits this promise so peers never get created in an undefined race.
   const ensureWebRTCConfig = useCallback(async (): Promise<RTCConfiguration> => {
-    if (!token) return {}
+    const currentToken = activeToken.current
+    if (!currentToken) return {}
+    if (!webrtcConfigServiceRef.current || webrtcConfigServiceApiRef.current !== api) {
+      webrtcConfigServiceApiRef.current = api
+      webrtcConfigServiceRef.current = createWebRTCConfigService({ fetcher: () => api.webrtc.config(activeToken.current ?? '') })
+    }
     if (!webrtcConfigPromiseRef.current) {
-      const service = createWebRTCConfigService({ fetcher: () => api.webrtc.config(token) })
-      webrtcConfigPromiseRef.current = service.load().then((state) => {
+      webrtcConfigPromiseRef.current = webrtcConfigServiceRef.current.load().then((state) => {
         webrtcConfigRef.current = state.configuration
         if (state.degraded) {
           notify('TURN недоступен, соединение может не работать в закрытой сети', 'error')
@@ -425,7 +432,7 @@ export function WorkspacePage({ api, realtimeBaseUrl }: WorkspaceProps) {
     }
     await webrtcConfigPromiseRef.current
     return webrtcConfigRef.current ?? {}
-  }, [api, token, notify])
+  }, [api, notify])
 
   // Speaking detection uses hysteresis: audio above 7% RMS marks a participant
   // as speaking, and they stay marked until it drops below 4%.
@@ -602,6 +609,10 @@ export function WorkspacePage({ api, realtimeBaseUrl }: WorkspaceProps) {
 
   const closeStreamLocally = useCallback((preserveWindow = false) => {
     clearStreamPublisherWait()
+    if (rewatchTimerRef.current !== null) {
+      window.clearTimeout(rewatchTimerRef.current)
+      rewatchTimerRef.current = null
+    }
     pendingStreamRewatchRef.current = null
     streamAttemptRef.current++
     streamAudioGainRef.current?.close()
@@ -704,6 +715,10 @@ export function WorkspacePage({ api, realtimeBaseUrl }: WorkspaceProps) {
       onKeyChanged: (userId) => {
         setVoiceEncryption((current) => current.changedKeys.includes(userId) ? current : { ...current, changedKeys: [...current.changedKeys, userId] })
       },
+      onError: (error) => {
+        clientDiagnostics.record('media', 'e2ee_error', 'error', { reason: error instanceof Error ? error.message : String(error) })
+        setVoiceError(voiceErrorMessage(error))
+      },
     })
   }, [api, token, user])
 
@@ -775,10 +790,13 @@ export function WorkspacePage({ api, realtimeBaseUrl }: WorkspaceProps) {
       try {
         await input.start(voicePreferencesRef.current)
       } catch (error) {
-        setVoiceError(voiceErrorMessage(error))
-        closeVoiceLocally()
+        if (voiceSessionRef.current === pending) {
+          setVoiceError(voiceErrorMessage(error))
+          closeVoiceLocally()
+        }
         return null
       }
+      if (voiceSessionRef.current !== pending) return null
     }
     return input
   }, [recomputeSpeakingUsers, closeVoiceLocally])
@@ -971,8 +989,13 @@ export function WorkspacePage({ api, realtimeBaseUrl }: WorkspaceProps) {
     return () => controller.abort()
   }, [api, token, selectedServerId, selectedChannelId, chatVisible, handleError])
 
+  const authenticated = Boolean(token)
   useEffect(() => {
-    if (!token) return
+    if (token) realtimeRef.current?.updateToken?.(token)
+  }, [token])
+
+  useEffect(() => {
+    if (!authenticated) return
     const userId = user?.id ?? 0
     const activity = new ChannelActivityBatch(userId, (updates) => {
       const active = updates.filter((update) => update.serverId === activeServerRef.current)
@@ -996,7 +1019,7 @@ export function WorkspacePage({ api, realtimeBaseUrl }: WorkspaceProps) {
       counterRefreshRef.current(active[0]!.serverId, 1_000)
     })
     const client = new RealtimeClient({
-      token,
+      token: activeToken.current ?? '',
       baseUrl: realtimeBaseUrl,
       onStateChange: (state) => {
         setConnection(state)
@@ -1007,7 +1030,7 @@ export function WorkspacePage({ api, realtimeBaseUrl }: WorkspaceProps) {
       },
       onUnauthorized: () => {
         // AuthProvider resolves rotation races; a real logout unmounts and releases media.
-        expire(token)
+        expire(activeToken.current ?? undefined)
       },
       onRecordingUpdated: recordingMerge,
       onAvatarUpdated: ({ user_id, version }) => setMemberAvatar(user_id, version ?? null),
@@ -1022,6 +1045,7 @@ export function WorkspacePage({ api, realtimeBaseUrl }: WorkspaceProps) {
         recordingSyncRef.current()
         syncLatestRef.current(); syncPinsRef.current()
         // Allow the next media start to fetch fresh runtime ICE values.
+        webrtcConfigServiceRef.current?.invalidate()
         webrtcConfigPromiseRef.current = null
         recoveryActionsRef.current.ready()
       },
@@ -1370,6 +1394,10 @@ export function WorkspacePage({ api, realtimeBaseUrl }: WorkspaceProps) {
         const request = requestId ? streamRequestIdsRef.current.get(requestId) : undefined
         if (request && request.attempt !== streamAttemptRef.current) return
         if (requestId) streamRequestIdsRef.current.delete(requestId)
+        if (rewatchTimerRef.current !== null) {
+          window.clearTimeout(rewatchTimerRef.current)
+          rewatchTimerRef.current = null
+        }
         pendingStreamRewatchRef.current = null
         closeStreamLocally(!!pendingRewatch)
         if (pendingRewatch) {
@@ -1432,6 +1460,10 @@ export function WorkspacePage({ api, realtimeBaseUrl }: WorkspaceProps) {
         const streamKind = request?.kind
         if (streamKind === 'leave' && pendingStreamRewatchRef.current) {
           const pendingRewatch = pendingStreamRewatchRef.current
+          if (rewatchTimerRef.current !== null) {
+            window.clearTimeout(rewatchTimerRef.current)
+            rewatchTimerRef.current = null
+          }
           pendingStreamRewatchRef.current = null
           // Older servers can remove the dead viewer before processing leave.
           // That response acknowledges the desired state just like stream.left.
@@ -1469,7 +1501,7 @@ export function WorkspacePage({ api, realtimeBaseUrl }: WorkspaceProps) {
       const recovering = phase === 'signalling_lost' || phase === 'rejoining_voice' || phase === 'restoring_stream'
       if (replacing && voiceSessionRef.current && !recovering) recoveryActions.offline()
     }
-  }, [api.servers, refreshMembers, setMembers, historyStore, notificationCenter, recordingMerge, setMemberAvatar, token, realtimeBaseUrl, expire, user?.id, applyChannelRead, recordLastMessage, replaceChannelReads, replaceStreamCatalog, closeStreamLocally, closeVoiceLocally, removeStream, removeVoiceParticipant, upsertStream, upsertVoiceParticipant, playUISound, isRoommate, notify])
+  }, [api.servers, refreshMembers, setMembers, historyStore, notificationCenter, recordingMerge, setMemberAvatar, authenticated, realtimeBaseUrl, expire, user?.id, applyChannelRead, recordLastMessage, replaceChannelReads, replaceStreamCatalog, closeStreamLocally, closeVoiceLocally, removeStream, removeVoiceParticipant, upsertStream, upsertVoiceParticipant, playUISound, isRoommate, notify])
 
   useEffect(() => {
     if (selectedServerId && selectedChannelId && chatVisible) realtimeRef.current?.subscribe(selectedServerId, selectedChannelId)
@@ -2085,9 +2117,10 @@ export function WorkspacePage({ api, realtimeBaseUrl }: WorkspaceProps) {
             failStream(new Error('Не удалось восстановить трансляцию. Подключитесь к просмотру ещё раз.'))
             return
           }
-          pendingStreamRewatchRef.current = {
-            forceSDR: streamDynamicRangeRef.current !== 'sdr',
-          }
+          const forceSDR = streamDynamicRangeRef.current !== 'sdr'
+          const publisherId = streamTargetRef.current?.publisherId
+          pendingStreamRewatchRef.current = { forceSDR, publisherId }
+          setStreamStatus('signaling')
           serverStreamRef.current?.close()
           serverStreamRef.current = null
           const requestId = client?.leaveStream() ?? null
@@ -2095,7 +2128,17 @@ export function WorkspacePage({ api, realtimeBaseUrl }: WorkspaceProps) {
           if (!trackStreamRequest(requestId, 'leave')) {
             pendingStreamRewatchRef.current = null
             failStream(new Error('Realtime-соединение недоступно для восстановления трансляции'))
+            return
           }
+          if (rewatchTimerRef.current !== null) window.clearTimeout(rewatchTimerRef.current)
+          rewatchTimerRef.current = window.setTimeout(() => {
+            rewatchTimerRef.current = null
+            const pending = pendingStreamRewatchRef.current
+            if (!pending || pending.requestId !== requestId) return
+            pendingStreamRewatchRef.current = null
+            closeStreamLocally(true)
+            void streamWatchActionRef.current(pending.forceSDR, true, false, pending.publisherId)
+          }, 10_000)
         },
         onRemoteStream: remoteStream,
         onConnectionStateChange: connectionState,
@@ -2218,7 +2261,12 @@ export function WorkspacePage({ api, realtimeBaseUrl }: WorkspaceProps) {
           }
         },
         onInputError: (error) => { if (voiceMediaRef.current === media) { setMicUnavailable(true); setVoiceError(voiceErrorMessage(error)) } },
-        onError: () => undefined,
+        onError: (error) => {
+          if (voiceMediaRef.current === media && isCurrent()) {
+            coordinator.fail('voice media failed during recovery')
+            finishFailedRecovery(voiceErrorMessage(error))
+          }
+        },
         onInputLevel: (level) => {
           voiceInputLevelRef.current = level
           recomputeSpeakingUsers()
@@ -2230,7 +2278,10 @@ export function WorkspacePage({ api, realtimeBaseUrl }: WorkspaceProps) {
       voiceMediaRef.current = media
       setVoiceEncryption((current) => ({ active: !!e2ee, changedKeys: current.changedKeys }))
       await media.start(pending.selfMute, pending.selfDeaf, voicePreferencesRef.current)
-      if (!isCurrent()) return
+      if (!isCurrent() || voiceSessionRef.current !== pending) {
+        media.close()
+        return
+      }
 
       // Sending the request is not success: the rejoin completes when the
       // server confirms it via voice.joined -> markVoiceJoined.
@@ -3025,7 +3076,7 @@ export function WorkspacePage({ api, realtimeBaseUrl }: WorkspaceProps) {
           </div>
         </header>
 
-        {selectedServer ? selectedChannel?.kind === 'voice' ? <VoicePanel cameras={{ ...remoteCameras, ...(localCamera && voiceSession?.connectionId ? { [voiceSession.connectionId]: localCamera } : {}) }} encryption={{ active: voiceEncryption.active && voiceSession?.channelId === selectedChannel.id, changedKeyNames: voiceEncryption.changedKeys.map((id) => members.find((member) => member.user_id === id)?.username ?? `#${id}`) }} onPlaybackRecovery={recoverStreamPlayback} onParticipantContextMenu={openVoiceParticipantMenu} controls={callControls} recordingLabel={recording.records.find((item) => item.channel_id === selectedChannel.id && item.status === 'recording')?.owner_username} chat={voiceChatOpen ? <aside className="voice-channel-chat"><header><div className="voice-channel-chat__tabs" aria-label="Раздел чата канала"><button aria-pressed={messagePanel !== 'pins'} onClick={() => setMessagePanel(null)}>Чат</button><button aria-pressed={messagePanel === 'pins'} onClick={() => setMessagePanel('pins')}><Icon name="pin" size={14}/>Закрепы{pinnedMessages.length > 0 && <small>{pinnedMessages.length}</small>}</button></div><button className="icon-button" onClick={closeVoiceChannelChat} aria-label="Закрыть чат"><Icon name="close"/></button></header>{messagePanel === 'pins' ? <PinnedMessagesPanel members={members} currentUserId={user?.id ?? 0} currentRole={selectedServer?.role} docked open pins={pinnedMessages} loading={pinsLoading} canManage={!!canModerateMessages} onClose={() => setMessagePanel(null)} onOpenMessage={openMessage} onUnpin={(messageId) => toggleMessagePin(messageId, true)}/> : channelChat}</aside> : null} channel={selectedChannel} activeChannel={activeVoiceChannel} participants={selectedVoiceParticipants} members={members} currentUserId={user?.id ?? 0}  connectionStatus={voiceSession?.channelId === selectedChannel.id ? voiceStatus : 'idle'} realtimeOnline={connection === 'online'} selfMute={voiceSession?.channelId === selectedChannel.id ? voiceSession.selfMute : false} selfDeaf={voiceSession?.channelId === selectedChannel.id ? voiceSession.selfDeaf : false} error={voiceError} recovering={mediaRecovering} micUnavailable={micUnavailable} onRetryMic={() => void retryMicrophone()} playbackBlocked={voicePlaybackBlocked} onEnablePlayback={() => { voiceMediaRef.current?.resumeAudio(); setVoicePlaybackBlocked(false) }} onJoin={() => joinVoiceChannel(selectedChannel)} onLeave={leaveVoiceChannel} onToggleMute={toggleSelfMute} onToggleDeaf={toggleSelfDeaf} onOpenProfile={(userId, role) => void openUserProfile(userId, role)} stream={voiceSession?.channelId === selectedChannel.id && streamRole ? activeVoiceStream : streamInChannel(streams, selectedChannel.id)} streamList={streamsInChannel(streams, selectedChannel.id)} multipleStreams={multipleStreamsSupported} streamRole={voiceSession?.channelId === selectedChannel.id ? streamRole : null} streamStatus={voiceSession?.channelId === selectedChannel.id ? streamStatus : 'idle'} streamError={voiceSession?.channelId === selectedChannel.id ? streamError : ''} streamMedia={voiceSession?.channelId === selectedChannel.id && !streamExpanded && !personalOpen ? streamMedia : null} streamPreferences={streamPreferences}  onStreamPreferencesChange={updateStreamPreferences} onOpenStreamSettings={() => openStreamSettings(selectedChannel.id)} onWatchStream={selectStreamPublisher} onLeaveStream={leaveStream} onExpandStream={() => { setStreamCinema(false); setStreamExpanded(true) }} onFullscreenStream={() => { setStreamCinema(true); setStreamExpanded(true) }} streamAudioMuted={streamAudioMuted} onToggleStreamAudio={toggleStreamAudio}/> : channelChat : <div className="welcome-empty"><div className="welcome-art"><span>V</span><i/><i/><i/></div><span className="eyebrow">ВАШЕ ПРОСТРАНСТВО</span><h1>Начните с сервера</h1><p>Создайте место для команды, друзей или проекта. Каналы и разговоры приложатся.</p><button className="button button--primary button--large" onClick={() => setDialog('server')}><Icon name="add"/>Создать сервер</button></div>}
+        {selectedServer ? selectedChannel?.kind === 'voice' ? <VoicePanel cameras={{ ...remoteCameras, ...(localCamera && voiceSession?.connectionId ? { [voiceSession.connectionId]: localCamera } : {}) }} encryption={{ active: voiceEncryption.active && voiceSession?.channelId === selectedChannel.id, changedKeyNames: voiceEncryption.changedKeys.map((id) => members.find((member) => member.user_id === id)?.username ?? `#${id}`) }} onPlaybackRecovery={recoverStreamPlayback} onParticipantContextMenu={openVoiceParticipantMenu} controls={callControls} recordingLabel={recording.records.find((item) => item.channel_id === selectedChannel.id && item.status === 'recording')?.owner_username} chat={voiceChatOpen ? <aside className="voice-channel-chat"><header><div className="voice-channel-chat__tabs" aria-label="Раздел чата канала"><button aria-pressed={messagePanel !== 'pins'} onClick={() => setMessagePanel(null)}>Чат</button><button aria-pressed={messagePanel === 'pins'} onClick={() => setMessagePanel('pins')}><Icon name="pin" size={14}/>Закрепы{pinnedMessages.length > 0 && <small>{pinnedMessages.length}</small>}</button></div><button className="icon-button" onClick={closeVoiceChannelChat} aria-label="Закрыть чат"><Icon name="close"/></button></header>{messagePanel === 'pins' ? <PinnedMessagesPanel members={members} currentUserId={user?.id ?? 0} currentRole={selectedServer?.role} docked open pins={pinnedMessages} loading={pinsLoading} canManage={!!canModerateMessages} onClose={() => setMessagePanel(null)} onOpenMessage={openMessage} onUnpin={(messageId) => toggleMessagePin(messageId, true)}/> : channelChat}</aside> : null} channel={selectedChannel} activeChannel={activeVoiceChannel} participants={selectedVoiceParticipants} members={members} currentUserId={user?.id ?? 0}  connectionStatus={voiceSession?.channelId === selectedChannel.id ? voiceStatus : 'idle'} realtimeOnline={connection === 'online'} selfMute={voiceSession?.channelId === selectedChannel.id ? voiceSession.selfMute : false} selfDeaf={voiceSession?.channelId === selectedChannel.id ? voiceSession.selfDeaf : false} error={voiceError} recovering={mediaRecovering} micUnavailable={micUnavailable} onRetryMic={() => void retryMicrophone()} playbackBlocked={voicePlaybackBlocked} onEnablePlayback={() => { voiceMediaRef.current?.resumeAudio(); setVoicePlaybackBlocked(false) }} onJoin={() => joinVoiceChannel(selectedChannel)} onLeave={leaveVoiceChannel} onToggleMute={toggleSelfMute} onToggleDeaf={toggleSelfDeaf} onOpenProfile={(userId, role) => void openUserProfile(userId, role)} stream={voiceSession?.channelId === selectedChannel.id && streamRole ? activeVoiceStream : streamInChannel(streams, selectedChannel.id)} streamList={streamsInChannel(streams, selectedChannel.id)} multipleStreams={multipleStreamsSupported} streamRole={voiceSession?.channelId === selectedChannel.id ? streamRole : null} streamStatus={voiceSession?.channelId === selectedChannel.id ? streamStatus : 'idle'} streamError={voiceSession?.channelId === selectedChannel.id ? streamError : ''} streamMedia={voiceSession?.channelId === selectedChannel.id && !streamExpanded && !personalOpen ? streamMedia : null} streamPreferences={streamPreferences} outputDeviceId={voicePreferences.outputDeviceId} onStreamPreferencesChange={updateStreamPreferences} onOpenStreamSettings={() => openStreamSettings(selectedChannel.id)} onWatchStream={selectStreamPublisher} onLeaveStream={leaveStream} onExpandStream={() => { setStreamCinema(false); setStreamExpanded(true) }} onFullscreenStream={() => { setStreamCinema(true); setStreamExpanded(true) }} streamAudioMuted={streamAudioMuted} onToggleStreamAudio={toggleStreamAudio}/> : channelChat : <div className="welcome-empty"><div className="welcome-art"><span>V</span><i/><i/><i/></div><span className="eyebrow">ВАШЕ ПРОСТРАНСТВО</span><h1>Начните с сервера</h1><p>Создайте место для команды, друзей или проекта. Каналы и разговоры приложатся.</p><button className="button button--primary button--large" onClick={() => setDialog('server')}><Icon name="add"/>Создать сервер</button></div>}
         {selectedServer && token && <MessageSearchPanel members={members} currentUserId={user?.id ?? 0} currentRole={selectedServer?.role} key={`server-search:${selectedServer.id}`} open={messagePanel === 'search'} api={api} token={token} serverId={selectedServer.id} onClose={() => setMessagePanel(null)} onOpenMessage={openMessage}/>}
         {selectedChannel && !(selectedChannel.kind === 'voice' && voiceChatOpen) && <PinnedMessagesPanel members={members} currentUserId={user?.id ?? 0} currentRole={selectedServer?.role} open={messagePanel === 'pins'} pins={pinnedMessages} loading={pinsLoading} canManage={!!canModerateMessages} onClose={() => setMessagePanel(null)} onOpenMessage={openMessage} onUnpin={(messageId) => toggleMessagePin(messageId, true)}/>}
         {messagePanel && !(messagePanel === 'pins' && selectedChannel?.kind === 'voice' && voiceChatOpen) && <button className="message-panel-scrim" aria-label="Закрыть панель" onClick={() => setMessagePanel(null)}/>}
@@ -3054,6 +3105,7 @@ export function WorkspacePage({ api, realtimeBaseUrl }: WorkspaceProps) {
         channelName={voiceSession.channelName}
         publisherName={members.find((member) => member.user_id === activeVoiceStream?.publisher_user_id)?.username}
         preferences={streamPreferences}
+        outputDeviceId={voicePreferences.outputDeviceId}
 
         onPreferencesChange={updateStreamPreferences}
         onOpenSettings={() => openStreamSettings()}

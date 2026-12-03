@@ -1,6 +1,13 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { canRestrictOwnAudio, captureAudioMayIncludeVoice, captureScreen } from './screenCapture'
+import {
+  canRestrictOwnAudio,
+  captureAudioMayIncludeVoice,
+  captureScreen,
+  detectedVirtualAudioMixer,
+  shouldRestrictOwnAudio,
+  updateDetectedVirtualAudioMixers,
+} from './screenCapture'
 import { DEFAULT_STREAM_PREFERENCES } from './streamSettings'
 
 class FakeTrack {
@@ -29,6 +36,7 @@ function installMediaDevices(value: Partial<MediaDevices>) {
 }
 
 afterEach(() => {
+  updateDetectedVirtualAudioMixers([])
   Reflect.deleteProperty(navigator, 'mediaDevices')
 })
 
@@ -92,4 +100,40 @@ it('releases capture if loading or probing HDR fails after the picker succeeds',
     await expect(captureScreen({ ...DEFAULT_STREAM_PREFERENCES, mode: 'server', dynamicRange: 'hdr' })).rejects.toThrow('HDR failed')
     expect(media.getVideoTracks()[0]!.stop).toHaveBeenCalledOnce()
   } finally { vi.doUnmock('./hdrCapabilities') }
+})
+
+describe('virtual audio mixer isolation (FxSound / VoiceMeeter)', () => {
+  it('disables restrictOwnAudio automatically when FxSound or VoiceMeeter is detected', async () => {
+    const label = updateDetectedVirtualAudioMixers([
+      { kind: 'audiooutput', deviceId: 'default', label: 'По умолчанию — FxSound Speakers (FxSound Audio Enhancer)' },
+    ])
+    expect(label).toContain('FxSound')
+    expect(detectedVirtualAudioMixer()).toBe(label)
+    expect(shouldRestrictOwnAudio({ audioIsolation: 'auto' })).toBe(false)
+    expect(shouldRestrictOwnAudio({ audioIsolation: 'restrict' })).toBe(true)
+    expect(shouldRestrictOwnAudio({ audioIsolation: 'endpoint' })).toBe(false)
+
+    const media = capture('monitor', { deviceId: 'loopback', restrictOwnAudio: false })
+    const getDisplayMedia = vi.fn(async () => media)
+    installMediaDevices({ getDisplayMedia } as unknown as Partial<MediaDevices>)
+    await captureScreen(DEFAULT_STREAM_PREFERENCES)
+    expect(getDisplayMedia).toHaveBeenCalledWith(expect.objectContaining({
+      audio: expect.objectContaining({ restrictOwnAudio: false }),
+    }))
+  })
+
+  it('detects VoiceMeeter and respects manual endpoint/restrict overrides', () => {
+    expect(updateDetectedVirtualAudioMixers([
+      { kind: 'audiooutput', deviceId: 'vm-1', label: 'VoiceMeeter Input (VB-Audio VoiceMeeter VAIO)' },
+    ])).toContain('VoiceMeeter')
+    expect(shouldRestrictOwnAudio({ audioIsolation: 'auto' })).toBe(false)
+    expect(shouldRestrictOwnAudio({ audioIsolation: 'restrict' })).toBe(true)
+
+    updateDetectedVirtualAudioMixers([
+      { kind: 'audiooutput', deviceId: 'default', label: 'Speakers (Realtek High Definition Audio)' },
+    ])
+    expect(detectedVirtualAudioMixer()).toBeNull()
+    expect(shouldRestrictOwnAudio({ audioIsolation: 'auto' })).toBe(true)
+    expect(shouldRestrictOwnAudio({ audioIsolation: 'endpoint' })).toBe(false)
+  })
 })

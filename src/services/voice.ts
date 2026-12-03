@@ -262,6 +262,8 @@ export class BrowserVoiceSession {
           const owner = this.trackOwners.get(remoteTrack.id)
           if (owner) this.options.onRemoteCamera?.(owner, null)
           this.remoteCameras.delete(remoteTrack.id)
+          this.remoteTransceivers.delete(remoteTrack.id)
+          this.trackOwners.delete(remoteTrack.id)
         }, { once: true })
         return
       }
@@ -302,7 +304,6 @@ export class BrowserVoiceSession {
       void this.applyOutputDevice(this.preferences?.outputDeviceId ?? '', audio).catch(() => {
         // Keep the default output when the selected device disappeared.
       })
-      this.attachRemoteAnalyser(remoteTrack.id, media)
       this.ensureLevelTimer()
       this.playRemoteAudio(output, 'track_added')
     }
@@ -481,9 +482,14 @@ export class BrowserVoiceSession {
     this.remoteOutputs.forEach((output, trackId) => {
       const connectionId = this.trackOwners.get(trackId)
       if (!connectionId) return
+      let measured = values.get(trackId)
+      if (measured === undefined && !output.track.muted && output.track.readyState !== 'ended') {
+        if (!this.remoteAnalysers.has(trackId)) this.attachRemoteAnalyser(trackId, output.stream)
+        measured = this.analyseRemoteLevel(trackId)
+      }
       const level = output.track.muted || output.track.readyState === 'ended'
         ? 0
-        : values.get(trackId) ?? this.analyseRemoteLevel(trackId)
+        : measured ?? 0
       levels.set(connectionId, Math.max(levels.get(connectionId) ?? 0, level))
     })
     this.options.onRemoteLevels?.(Array.from(levels, ([connectionId, level]) => ({ connectionId, level })))
@@ -681,14 +687,25 @@ export class BrowserVoiceSession {
       this.refreshRemoteOwners()
       const candidates = this.pendingRemoteCandidates.splice(0)
       for (const candidate of candidates) {
+        if (this.closed) return
         if (remoteDescriptionAcceptsCandidate(peer, candidate)) {
-          await peer.addIceCandidate(toBrowserCandidate(candidate))
+          try {
+            await peer.addIceCandidate(toBrowserCandidate(candidate))
+          } catch (error) {
+            clientDiagnostics.record('webrtc', 'voice_ice_candidate_rejected', 'debug', {
+              reason: error instanceof Error ? error.message : String(error),
+            })
+          }
         }
       }
+      if (this.closed) return
 
       const answer = await peer.createAnswer()
+      if (this.closed) return
       await peer.setLocalDescription(answer)
+      if (this.closed) return
       if (this.cameraSender && this.camera.stream) await configureCameraSender(this.cameraSender, this.camera.quality)
+      if (this.closed) return
       if (peer.localDescription?.sdp) {
         clientDiagnostics.record('webrtc', 'voice_answer_created', 'debug', {
           sdp_bytes: peer.localDescription.sdp.length,
@@ -717,7 +734,9 @@ export class BrowserVoiceSession {
     try {
       await peer.addIceCandidate(toBrowserCandidate(candidate))
     } catch (error) {
-      if (!this.closed) this.options.onError(error instanceof Error ? error : new Error('Не удалось добавить ICE-кандидат'))
+      clientDiagnostics.record('webrtc', 'voice_ice_candidate_rejected', 'debug', {
+        reason: error instanceof Error ? error.message : String(error),
+      })
     }
   }
 

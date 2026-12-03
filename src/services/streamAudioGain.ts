@@ -7,14 +7,25 @@ export class StreamAudioGain {
   private source: MediaStreamAudioSourceNode | null = null
   private gain: GainNode | null = null
   private output: MediaStreamAudioDestinationNode | null = null
+  private remoteSink: HTMLAudioElement | null = null
 
-  constructor(input: MediaStream, volume: number) {
+  constructor(input: MediaStream, volume: number, options?: { remote?: boolean }) {
     const tracks = input.getAudioTracks()
     this.stream = input
     if (!tracks.length) return
     const context = new AudioContext()
     try {
       this.context = context
+      // Chromium does not pump remote WebRTC audio into MediaStreamAudioSourceNode
+      // unless a muted media element consumes the original MediaStream.
+      if (options?.remote && typeof document !== 'undefined') {
+        const sink = document.createElement('audio')
+        sink.muted = true
+        sink.autoplay = true
+        sink.srcObject = input
+        void sink.play().catch(() => undefined)
+        this.remoteSink = sink
+      }
       this.source = context.createMediaStreamSource(new MediaStream(tracks))
       this.gain = context.createGain()
       this.output = context.createMediaStreamDestination()
@@ -37,6 +48,11 @@ export class StreamAudioGain {
   async resume() { if (this.context?.state === 'suspended') await this.context.resume() }
 
   close() {
+    if (this.remoteSink) {
+      this.remoteSink.pause()
+      this.remoteSink.srcObject = null
+      this.remoteSink = null
+    }
     this.source?.disconnect()
     this.gain?.disconnect()
     this.output?.stream.getTracks().forEach((track) => track.stop())

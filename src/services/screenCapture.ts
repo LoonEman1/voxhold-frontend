@@ -3,6 +3,53 @@ import { clientDiagnostics } from '../platform/clientDiagnostics'
 
 /** Screen Capture spec constraint, not yet in TypeScript's DOM library. */
 type DisplayAudioConstraints = MediaTrackConstraints & { restrictOwnAudio?: boolean }
+
+const VIRTUAL_AUDIO_MIXER_PATTERN = /\b(fxsound|voicemeeter|vb-audio|steelseries\s+sonar|wave\s*link|virtual\s+audio\s+cable)\b/i
+let detectedVirtualAudioMixerName: string | null = null
+let deviceChangeListenerAttached = false
+
+/** Updates cached virtual audio mixer detection from enumerated MediaDeviceInfo entries. */
+export function updateDetectedVirtualAudioMixers(devices: readonly Pick<MediaDeviceInfo, 'kind' | 'deviceId' | 'label'>[]): string | null {
+  const outputs = devices.filter((device) => device.kind === 'audiooutput' && device.label.trim() !== '')
+  const defaultOutput = outputs.find((device) => device.deviceId === 'default')
+  if (defaultOutput) {
+    const match = VIRTUAL_AUDIO_MIXER_PATTERN.exec(defaultOutput.label)
+    if (match) {
+      detectedVirtualAudioMixerName = defaultOutput.label.trim()
+      return detectedVirtualAudioMixerName
+    }
+  }
+  const anyMatch = outputs.find((device) => VIRTUAL_AUDIO_MIXER_PATTERN.test(device.label))
+  detectedVirtualAudioMixerName = anyMatch ? anyMatch.label.trim() : null
+  return detectedVirtualAudioMixerName
+}
+
+export function detectedVirtualAudioMixer(): string | null {
+  return detectedVirtualAudioMixerName
+}
+
+export async function refreshVirtualAudioMixerDetection(): Promise<string | null> {
+  if (typeof navigator === 'undefined' || !navigator.mediaDevices?.enumerateDevices) return detectedVirtualAudioMixerName
+  if (!deviceChangeListenerAttached && typeof navigator.mediaDevices.addEventListener === 'function') {
+    deviceChangeListenerAttached = true
+    navigator.mediaDevices.addEventListener('devicechange', () => {
+      void refreshVirtualAudioMixerDetection()
+    })
+  }
+  try {
+    const devices = await navigator.mediaDevices.enumerateDevices()
+    return updateDetectedVirtualAudioMixers(devices)
+  } catch {
+    return detectedVirtualAudioMixerName
+  }
+}
+
+export function shouldRestrictOwnAudio(preferences: Pick<StreamPreferences, 'audioIsolation'>, detectedMixer = detectedVirtualAudioMixerName): boolean {
+  if (preferences.audioIsolation === 'restrict') return true
+  if (preferences.audioIsolation === 'endpoint') return false
+  return !detectedMixer
+}
+
 /** Whether this browser understands restrictOwnAudio at all. */
 export function canRestrictOwnAudio() {
   const supported = navigator.mediaDevices?.getSupportedConstraints?.() as
@@ -44,13 +91,16 @@ export async function captureScreen(value: StreamPreferences): Promise<MediaStre
   const resolution = selectedStreamResolution(preferences)
   // Voice processing is tuned for microphones: on system audio it pumps
   // music and cuts game sound, so the captured mix is sent untouched.
-  // restrictOwnAudio removes what this page plays itself: system audio would
-  // otherwise carry the voice chat back to the friends who are speaking.
+  // restrictOwnAudio switches Chromium on Windows to Process Loopback
+  // (all active render endpoints combined), which duplicates audio when
+  // FxSound or VoiceMeeter intercepts and re-renders system sound.
+  const mixer = detectedVirtualAudioMixer()
+  const restrictOwnAudio = shouldRestrictOwnAudio(preferences, mixer)
   const audio: DisplayAudioConstraints = {
     echoCancellation: false,
     noiseSuppression: false,
     autoGainControl: false,
-    restrictOwnAudio: true,
+    restrictOwnAudio,
   }
   const options: DisplayMediaStreamOptions & Record<string, unknown> = {
     video: {
@@ -89,6 +139,9 @@ export async function captureScreen(value: StreamPreferences): Promise<MediaStre
     has_audio: tracks.length > 0,
     audio_routes: tracks.map((track) => audioCaptureRoute(track, surface)),
     own_audio_restriction_reported: tracks.some(reportsOwnAudioRestriction),
+    own_audio_restriction_requested: restrictOwnAudio,
+    audio_isolation: preferences.audioIsolation,
+    virtual_audio_mixer: mixer,
     capture_echo_risk: echoRisk,
     own_audio_restriction_supported: canRestrictOwnAudio(),
     width: settings.width ?? null,

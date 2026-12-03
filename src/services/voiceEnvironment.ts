@@ -1,3 +1,5 @@
+import { updateDetectedVirtualAudioMixers } from './screenCapture'
+
 /** Lightweight browser checks and messages; the WebRTC session loads on join. */
 export function voiceSupported() {
   return typeof RTCPeerConnection !== 'undefined' && !!navigator.mediaDevices?.getUserMedia
@@ -8,7 +10,9 @@ export async function enumerateVoiceDevices(requestPermission = false): Promise<
   let temporary: MediaStream | null = null
   try {
     if (requestPermission) temporary = await navigator.mediaDevices.getUserMedia({ audio: true, video: false })
-    return await navigator.mediaDevices.enumerateDevices()
+    const devices = await navigator.mediaDevices.enumerateDevices()
+    updateDetectedVirtualAudioMixers(devices)
+    return devices
   } finally {
     temporary?.getTracks().forEach((track) => track.stop())
   }

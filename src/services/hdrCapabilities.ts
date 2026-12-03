@@ -239,11 +239,11 @@ export function detectHDRCapabilities(): Promise<HDRCapabilities> {
       : () => ({ matches: false })
     const output = detectHDROutputCapabilities(match)
     const processing = processingCapabilities()
-    const codecs = await Promise.all(HDR_CODEC_CONFIGS.map(probeCodec))
+    const outputReady = output.dynamicRange === 'high' && output.gamut !== 'srgb'
+    const codecs = outputReady ? await Promise.all(HDR_CODEC_CONFIGS.map(probeCodec)) : []
     const codecProfiles = codecs
       .filter((codec) => codec.roundTrip)
       .map(({ codec, profile }) => ({ codec, profile }))
-    const outputReady = output.dynamicRange === 'high' && output.gamut !== 'srgb'
     // The HDR master uses the original capture track. Only frame inspection
     // and a color-managed CanvasCaptureMediaStreamTrack are required to build
     // the mandatory SDR rendition; WebGPU/TrackGenerator are diagnostics and

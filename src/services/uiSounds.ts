@@ -45,15 +45,31 @@ type SinkAwareContext = AudioContext & { setSinkId?: (sinkId: string) => Promise
 export class UISoundPlayer {
   private context: SinkAwareContext | null = null
   private sinkId = ''
+  private idleTimer: ReturnType<typeof setTimeout> | null = null
 
   constructor(private readonly createContext: () => AudioContext = () => new AudioContext()) {}
+
+  private scheduleIdleSuspend(context: SinkAwareContext) {
+    if (this.idleTimer !== null) clearTimeout(this.idleTimer)
+    if (typeof context.suspend !== 'function') return
+    this.idleTimer = setTimeout(() => {
+      this.idleTimer = null
+      if (this.context === context && context.state === 'running') {
+        void context.suspend().catch(() => undefined)
+      }
+    }, 5_000)
+  }
 
   play(sound: UISound, volumePercent: number, outputDeviceId = '') {
     if (volumePercent <= 0) return
     try {
       const context = this.context ?? (this.context = this.createContext() as SinkAwareContext)
-      if (context.state === 'suspended') void context.resume().catch(() => undefined)
+      if (context.state === 'suspended') {
+        void context.resume().catch(() => undefined)
+        return
+      }
       this.routeTo(context, outputDeviceId)
+      this.scheduleIdleSuspend(context)
 
       const spec = UI_SOUND_SPECS[sound]
       const start = context.currentTime + 0.01

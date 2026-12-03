@@ -156,7 +156,9 @@ export class RealtimeClient {
   private pendingSubscription: Subscription | null = null
   private authenticated = false
   private awaitingUnsubscribe = false
+  private unsubscribeRequestId: string | null = null
   private requestSequence = 0
+  private connectTimer: ReturnType<typeof setTimeout> | null = null
   private heartbeatTimer: ReturnType<typeof setInterval> | null = null
   private pongTimer: ReturnType<typeof setTimeout> | null = null
   private pendingPing: string | null = null
@@ -165,17 +167,31 @@ export class RealtimeClient {
   private e2eeBatch = false
   private readonly pendingE2EEKeys: PendingE2EEKey[] = []
   private e2eeBatchTimer: ReturnType<typeof setTimeout> | null = null
+  private authToken: string
   private readonly visibility = () => {
     if (document.visibilityState === 'hidden') { this.hiddenAt ??= Date.now(); return }
     const elapsed = this.hiddenAt === null ? 0 : Date.now() - this.hiddenAt
     this.hiddenAt = null
-    if (elapsed <= 30_000) return
-    if (this.socket?.readyState === WebSocket.OPEN) {
+    if (this.socket?.readyState !== WebSocket.OPEN) {
+      this.reconnectImmediately()
+      return
+    }
+    if (elapsed > 5_000) {
       this.clearPing(); this.heartbeat(true)
-    } else this.reconnectImmediately()
+    }
   }
 
-  constructor(private readonly options: RealtimeOptions) {}
+  constructor(private readonly options: RealtimeOptions) {
+    this.authToken = options.token
+  }
+
+  updateToken(nextToken: string) {
+    if (!nextToken || nextToken === this.authToken) return
+    this.authToken = nextToken
+    if (this.authenticated && this.socket?.readyState === WebSocket.OPEN) {
+      this.send('auth.refresh', { token: nextToken })
+    }
+  }
 
   connect() {
     this.intentionallyClosed = false
@@ -198,12 +214,15 @@ export class RealtimeClient {
     const current = this.activeSubscription ?? this.pendingSubscription
     const sent = this.authenticated && !!current
     if (sent && current) {
-      this.send('channel.unsubscribe', { server_id: current.serverId, channel_id: current.channelId })
-      this.awaitingUnsubscribe = true
+      this.unsubscribeRequestId = this.send('channel.unsubscribe', { server_id: current.serverId, channel_id: current.channelId })
+      this.awaitingUnsubscribe = !!this.unsubscribeRequestId
     }
     this.activeSubscription = null
     this.pendingSubscription = null
-    if (!sent) this.awaitingUnsubscribe = false
+    if (!sent) {
+      this.awaitingUnsubscribe = false
+      this.unsubscribeRequestId = null
+    }
   }
 
   sendTyping(serverId: number, channelId: number) {
@@ -362,6 +381,8 @@ export class RealtimeClient {
   }
 
   private clearHeartbeat() {
+    clearTimeout(this.connectTimer ?? undefined)
+    this.connectTimer = null
     clearInterval(this.heartbeatTimer ?? undefined)
     this.heartbeatTimer = null; this.clearPing()
   }
@@ -370,7 +391,9 @@ export class RealtimeClient {
     const socket = this.socket
     this.socket = null; this.clearHeartbeat()
     this.clearE2EEKeys(); this.e2eeBatch = false
-    this.authenticated = this.awaitingUnsubscribe = false; this.activeSubscription = this.pendingSubscription = null
+    this.authenticated = this.awaitingUnsubscribe = false
+    this.unsubscribeRequestId = null
+    this.activeSubscription = this.pendingSubscription = null
     return socket
   }
 
@@ -410,11 +433,16 @@ export class RealtimeClient {
     this.options.onStateChange('connecting')
     const socket = new WebSocket(websocketUrl(this.options.baseUrl ?? ''))
     this.socket = socket
+    this.connectTimer = setTimeout(() => {
+      if (this.socket === socket && !this.authenticated && !this.intentionallyClosed) {
+        this.abandonSocket('connect_timeout')
+      }
+    }, 12_000)
 
     socket.addEventListener('open', () => {
       if (this.socket !== socket) return
       clientDiagnostics.record('websocket', 'opened', 'info')
-      this.send('auth', { token: this.options.token, message_sync: true, multi_streams: true })
+      this.send('auth', { token: this.authToken, message_sync: true, multi_streams: true })
     })
 
     socket.addEventListener('message', (event) => {
@@ -440,6 +468,8 @@ export class RealtimeClient {
           this.syncSubscription()
           this.options.onReady?.({ multipleStreams: (payload.data as { multi_streams?: boolean } | undefined)?.multi_streams === true })
           window.dispatchEvent(new Event('voxhold:ready'))
+        } else if (payload.type === 'auth.refreshed') {
+          // Token refreshed in-place on the live WebSocket.
         } else if (payload.type === 'channel.subscribed' && payload.data) {
           const data = payload.data as { server_id: number; channel_id: number }
           this.activeSubscription = { serverId: data.server_id, channelId: data.channel_id }
@@ -450,6 +480,7 @@ export class RealtimeClient {
           this.activeSubscription = null
           this.pendingSubscription = null
           this.awaitingUnsubscribe = false
+          this.unsubscribeRequestId = null
           this.syncSubscription()
         } else if (payload.type === 'recording.updated' && payload.data) {
           this.options.onRecordingUpdated?.(payload.data as ChannelRecording)
@@ -571,6 +602,11 @@ export class RealtimeClient {
           this.options.onStreamP2PRestart?.(payload.data as StreamViewer)
         } else if (payload.type === 'error') {
           const data = payload.data as { code?: string; message?: string } | undefined
+          if (payload.request_id && payload.request_id === this.unsubscribeRequestId) {
+            this.awaitingUnsubscribe = false
+            this.unsubscribeRequestId = null
+            this.syncSubscription()
+          }
           if (data?.code === 'unauthorized') this.options.onUnauthorized()
           this.options.onError?.({
             request_id: payload.request_id,

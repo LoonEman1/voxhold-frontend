@@ -119,6 +119,10 @@ export function VoiceSettingsDialog({ open, preferences, devices, getInputLevel,
         setPreviewError('')
         await onRefreshDevices(false)
       } catch (error) {
+        stream?.getTracks().forEach((track) => track.stop())
+        stream = null
+        void context?.close().catch(() => undefined)
+        context = null
         if (!stopped) {
           setPreviewLevel(0)
           setPreviewError(voiceErrorMessage(error))

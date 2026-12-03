@@ -128,4 +128,47 @@ describe('BrowserVoiceInput', () => {
     await input.applyPreferences({ ...DEFAULT_VOICE_PREFERENCES, echoCancellation: !DEFAULT_VOICE_PREFERENCES.echoCancellation })
     expect(getUserMedia).toHaveBeenCalledTimes(2)
   })
+
+  it('preserves muted state when device reacquire fails and keeps WebAudio output mono', async () => {
+    const first = new FakeTrack()
+    let calls = 0
+    const getUserMedia = vi.fn(async () => {
+      calls += 1
+      if (calls === 1) return new FakeMediaStream([first])
+      throw new DOMException('busy', 'NotReadableError')
+    })
+    mediaDevicesStub(getUserMedia)
+
+    const destinations: Array<{ stream: FakeMediaStream; channelCount: number }> = []
+    const fakeNode = { connect: vi.fn(), disconnect: vi.fn(), gain: { value: 1 }, fftSize: 256, smoothingTimeConstant: 0.72 }
+    vi.stubGlobal('AudioContext', class {
+      state = 'running'
+      resume = vi.fn().mockResolvedValue(undefined)
+      close = vi.fn().mockResolvedValue(undefined)
+      createMediaStreamSource = vi.fn(() => fakeNode)
+      createGain = vi.fn(() => fakeNode)
+      createAnalyser = vi.fn(() => fakeNode)
+      createMediaStreamDestination = vi.fn(() => {
+        const dest = { stream: new FakeMediaStream([new FakeTrack()]), channelCount: 2 }
+        destinations.push(dest)
+        return dest
+      })
+    })
+
+    const onUnavailable = vi.fn()
+    const input = new BrowserVoiceInput({ onUnavailable })
+    await input.start(DEFAULT_VOICE_PREFERENCES)
+    expect(destinations[0]?.channelCount).toBe(1)
+
+    input.setState(false)
+    first.dispatchEvent(new Event('ended'))
+    await vi.waitFor(() => expect(onUnavailable).toHaveBeenCalledOnce())
+    expect(input.currentTrack()?.enabled).toBe(false)
+
+    // Restoring later must stay muted because the user had muted before the dropout.
+    const restored = new FakeTrack()
+    getUserMedia.mockImplementation(async () => new FakeMediaStream([restored]))
+    await input.retry()
+    expect(input.currentTrack()?.enabled).toBe(false)
+  })
 })
