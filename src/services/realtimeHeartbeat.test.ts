@@ -83,3 +83,16 @@ it('abandons a hung connecting socket that never completes ready handshake', () 
   expect(state).toHaveBeenCalledWith('offline')
   expect(next.readyState).toBe(3)
 })
+it('reconnects immediately with the new token when updateToken arrives after a 1008 auth close', () => {
+  const revoked = Socket.latest
+  revoked.close(1008, 'session expired or revoked')
+  vi.advanceTimersByTime(10_000)
+  expect(Socket.latest).toBe(revoked)
+
+  client.updateToken('rotated-token')
+  const replacement = Socket.latest
+  expect(replacement).not.toBe(revoked)
+  replacement.readyState = Socket.OPEN
+  replacement.dispatchEvent(new Event('open'))
+  expect(JSON.parse(replacement.sent.at(-1)!)).toMatchObject({ type: 'auth', data: { token: 'rotated-token' } })
+})

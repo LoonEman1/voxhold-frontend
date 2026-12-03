@@ -168,6 +168,7 @@ export class RealtimeClient {
   private readonly pendingE2EEKeys: PendingE2EEKey[] = []
   private e2eeBatchTimer: ReturnType<typeof setTimeout> | null = null
   private authToken: string
+  private pendingTokenRefresh = false
   private readonly visibility = () => {
     if (document.visibilityState === 'hidden') { this.hiddenAt ??= Date.now(); return }
     const elapsed = this.hiddenAt === null ? 0 : Date.now() - this.hiddenAt
@@ -188,8 +189,18 @@ export class RealtimeClient {
   updateToken(nextToken: string) {
     if (!nextToken || nextToken === this.authToken) return
     this.authToken = nextToken
+    if (this.intentionallyClosed) return
     if (this.authenticated && this.socket?.readyState === WebSocket.OPEN) {
+      this.pendingTokenRefresh = false
       this.send('auth.refresh', { token: nextToken })
+      return
+    }
+    if (!this.socket || this.socket.readyState >= WebSocket.CLOSING) {
+      this.reconnectImmediately()
+      return
+    }
+    if (this.socket.readyState === WebSocket.OPEN) {
+      this.pendingTokenRefresh = true
     }
   }
 
@@ -391,7 +402,7 @@ export class RealtimeClient {
     const socket = this.socket
     this.socket = null; this.clearHeartbeat()
     this.clearE2EEKeys(); this.e2eeBatch = false
-    this.authenticated = this.awaitingUnsubscribe = false
+    this.authenticated = this.awaitingUnsubscribe = this.pendingTokenRefresh = false
     this.unsubscribeRequestId = null
     this.activeSubscription = this.pendingSubscription = null
     return socket
@@ -463,6 +474,10 @@ export class RealtimeClient {
           this.heartbeatTimer = setInterval(() => this.heartbeat(), 25_000)
           this.attempts = 0
           this.authenticated = true
+          if (this.pendingTokenRefresh) {
+            this.pendingTokenRefresh = false
+            this.send('auth.refresh', { token: this.authToken })
+          }
           this.e2eeBatch = (payload.data as { e2ee_batch?: boolean } | undefined)?.e2ee_batch === true
           this.options.onStateChange('online')
           this.syncSubscription()
