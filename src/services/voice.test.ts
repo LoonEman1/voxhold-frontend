@@ -413,6 +413,47 @@ describe('BrowserVoiceSession', () => {
     expect(onRemoteCamera).toHaveBeenLastCalledWith('alice', null)
     input.close()
   })
+
+  it('exposes and notifies remote playback reference sources across gain, deafen and removal', async () => {
+    vi.spyOn(AudioPlaybackMixer.prototype, 'setVolume').mockImplementation((audio, stream, gain) => {
+      audio.srcObject = stream
+      audio.volume = Math.min(1, gain)
+    })
+    const input = new BrowserVoiceInput()
+    await input.start(DEFAULT_VOICE_PREFERENCES)
+    const session = await startSession(input)
+    try {
+      const listener = vi.fn()
+      const unsubscribe = session.subscribePlaybackReferences(listener)
+      expect(session.playbackReferenceSources()).toEqual([])
+
+      await session.acceptOffer('v=0\r\nm=audio 9 UDP/TLS/RTP/SAVPF 111\r\na=mid:0\r\na=msid:voice audio-peer\r\n')
+      const track = new FakeTrack()
+      FakePeerConnection.latest!.ontrack?.({ track, transceiver: { mid: '0' } } as unknown as RTCTrackEvent)
+
+      expect(listener).toHaveBeenCalled()
+      expect(session.playbackReferenceSources()).toEqual([
+        { id: track.id, stream: expect.any(FakeMediaStream), gain: 1 },
+      ])
+
+      await session.applyPreferences({ ...DEFAULT_VOICE_PREFERENCES, outputVolume: 50 })
+      expect(session.playbackReferenceSources()[0]?.gain).toBe(0.5)
+
+      session.setState(false, true)
+      expect(session.playbackReferenceSources()[0]?.gain).toBe(0)
+
+      session.setState(false, false)
+      expect(session.playbackReferenceSources()[0]?.gain).toBe(0.5)
+
+      track.dispatchEvent(new Event('ended'))
+      expect(session.playbackReferenceSources()).toEqual([])
+
+      unsubscribe()
+    } finally {
+      session.close()
+      input.close()
+    }
+  })
 })
 
 describe('voiceCloseMessage', () => {

@@ -28,7 +28,16 @@ export function matchesEchoProbe(baseline: readonly SpectrumPeak[], sample: read
 }
 
 /** Sends a short local tone to the same endpoint as the voice audio elements. */
-export async function checkScreenEcho(screen: MediaStreamTrack, microphone: MediaStreamTrack | null, output: string, signal: AbortSignal) {
+export async function checkScreenEcho(
+  screen: MediaStreamTrack,
+  microphone: MediaStreamTrack | null,
+  output: string,
+  signal: AbortSignal,
+  options?: {
+    onPlaybackStream?: (stream: MediaStream | null) => void
+    settleMs?: number
+  },
+) {
   if (typeof AudioContext === 'undefined') throw new Error('Браузер не поддерживает проверку эха.')
   signal.throwIfAborted()
   const player = new Audio()
@@ -45,6 +54,7 @@ export async function checkScreenEcho(screen: MediaStreamTrack, microphone: Medi
     tone.gain.value = 0
     const destination = context.createMediaStreamDestination()
     playback = destination.stream
+    options?.onPlaybackStream?.(playback)
     tone.connect(destination)
     frequencies.forEach((frequency) => {
       const oscillator = context.createOscillator()
@@ -66,6 +76,9 @@ export async function checkScreenEcho(screen: MediaStreamTrack, microphone: Medi
     const screenBaseline = readScreen()
     const micBaseline = readMic?.()
     tone.gain.setTargetAtTime(0.09, context.currentTime, 0.035)
+    if (options?.settleMs && options.settleMs > 0) {
+      await waitForRetry(signal, options.settleMs)
+    }
     let screenHits = 0, micHits = 0
     for (let index = 0; index < 8; index++) {
       await waitForRetry(signal, 160)
@@ -78,6 +91,7 @@ export async function checkScreenEcho(screen: MediaStreamTrack, microphone: Medi
     return { screen: screenHits >= 2, microphone: readMic && microphone?.readyState === 'live' ? micHits >= 2 : null }
   } finally {
     started.abort()
+    options?.onPlaybackStream?.(null)
     player.pause()
     player.srcObject = null
     playback?.getTracks().forEach((track) => track.stop())

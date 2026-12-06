@@ -13,7 +13,10 @@ interface Output {
 export class AudioPlaybackMixer {
   private context: AudioContext | null = null
   private outputs = new Map<HTMLMediaElement, Output>()
-  constructor(private readonly onBlocked: () => void = () => undefined) {}
+  constructor(
+    private readonly onBlocked: () => void = () => undefined,
+    private readonly onOutputChange: () => void = () => undefined,
+  ) {}
 
   setVolume(audio: HTMLMediaElement, input: MediaStream, multiplier: number) {
     const value = Math.max(0, Math.min(4, Number.isFinite(multiplier) ? multiplier : 1))
@@ -82,6 +85,7 @@ export class AudioPlaybackMixer {
     audio.volume = useGain ? 1 : Math.min(1, output.volume)
     if (audio.srcObject === stream) return
     audio.srcObject = stream
+    this.onOutputChange()
     void audio.play().catch((error: unknown) => {
       if (this.outputs.get(audio) !== output || audio.srcObject !== stream) return
       if (!useGain) {
@@ -99,6 +103,7 @@ export class AudioPlaybackMixer {
     const switched = audio.srcObject !== output.input
     if (switched) audio.srcObject = output.input
     audio.volume = Math.min(1, output.volume)
+    this.onOutputChange()
     if (switched || audio.paused) void audio.play().catch(() => { if (audio.srcObject === output.input) this.onBlocked() })
   }
 
@@ -122,6 +127,7 @@ export class AudioPlaybackMixer {
     output.source.disconnect(); output.gain.disconnect()
     output.destination.stream.getTracks().forEach((track) => track.stop())
     if (!this.outputs.size) this.closeContext()
+    this.onOutputChange()
   }
 
   private closeContext() {

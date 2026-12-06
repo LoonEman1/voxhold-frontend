@@ -61,6 +61,12 @@ export interface VoiceRemoteLevel {
   level: number
 }
 
+export interface VoicePlaybackReferenceSource {
+  id: string
+  stream: MediaStream
+  gain: number
+}
+
 interface AudioRTPDiagnosticStats extends RTCStats {
   kind?: string
   mediaType?: string
@@ -123,6 +129,7 @@ function toBrowserCandidate(candidate: VoiceICECandidate): RTCIceCandidateInit {
  */
 export class BrowserVoiceSession {
   private readonly recordingListeners = new Set<() => void>()
+  private readonly playbackReferenceListeners = new Set<() => void>()
   recordingAudioTracks() {
     if (this.closed) return []
     const own = this.options.input.currentTrack()
@@ -131,6 +138,21 @@ export class BrowserVoiceSession {
   subscribeRecordingAudio(listener: () => void) {
     this.recordingListeners.add(listener)
     return () => { this.recordingListeners.delete(listener) }
+  }
+  playbackReferenceSources(): VoicePlaybackReferenceSource[] {
+    if (this.closed) return []
+    return Array.from(this.remoteOutputs, ([id, output]) => ({
+      id,
+      stream: output.audio.srcObject instanceof MediaStream ? output.audio.srcObject : output.stream,
+      gain: this.selfDeaf || output.audio.muted ? 0 : output.audio.volume,
+    }))
+  }
+  subscribePlaybackReferences(listener: () => void) {
+    this.playbackReferenceListeners.add(listener)
+    return () => { this.playbackReferenceListeners.delete(listener) }
+  }
+  private notifyPlaybackReferences() {
+    this.playbackReferenceListeners.forEach((listener) => listener())
   }
   private readonly qualityTracker = new MediaQualityTracker()
   private readonly mediaAttemptId = mediaAttemptID()
@@ -143,7 +165,10 @@ export class BrowserVoiceSession {
   private camera: CameraCapture
   private readonly remoteCameras = new Map<string, MediaStream>()
   private readonly remoteOutputs = new Map<string, VoiceRemoteOutput>()
-  private readonly playback = new AudioPlaybackMixer(() => this.options.onPlaybackBlocked?.())
+  private readonly playback = new AudioPlaybackMixer(
+    () => this.options.onPlaybackBlocked?.(),
+    () => this.notifyPlaybackReferences(),
+  )
   // The server names every relayed track "audio-<connectionId>" in the offer
   // msid, which lets us attribute remote audio levels to room participants.
   private readonly midOwners = new Map<string, string>()
@@ -284,6 +309,7 @@ export class BrowserVoiceSession {
       const output = { stream: media, track: remoteTrack, audio }
       this.remoteOutputs.set(remoteTrack.id, output)
       this.recordingListeners.forEach((listener) => listener())
+      this.notifyPlaybackReferences()
       document.body.append(audio)
       clientDiagnostics.record('media', 'voice_remote_track_added', 'info', {
         track_id: remoteTrack.id,
@@ -399,6 +425,7 @@ export class BrowserVoiceSession {
         track_id: trackId, mid: transceiver.mid, mapped: !!owner,
       })
     })
+    if (this.remoteOutputs.size > 0) this.notifyPlaybackReferences()
     this.options.e2ee?.onReceiverOwners(receiverOwners)
   }
 
@@ -585,6 +612,7 @@ export class BrowserVoiceSession {
     this.remoteTransceivers.delete(trackId)
     this.trackOwners.delete(trackId)
     this.recordingListeners.forEach((listener) => listener())
+    this.notifyPlaybackReferences()
     this.detachRemoteAnalyser(trackId)
     this.playback.remove(output.audio)
     output.audio.pause()
@@ -606,6 +634,7 @@ export class BrowserVoiceSession {
     this.remoteOutputs.forEach((output, trackId) => {
       if (this.trackOwners.get(trackId) === connectionId) this.playback.setVolume(output.audio, output.stream, this.remoteAudioVolume(connectionId))
     })
+    this.notifyPlaybackReferences()
   }
 
   currentOutputDeviceId() {
@@ -649,6 +678,7 @@ export class BrowserVoiceSession {
     this.remoteOutputs.forEach((output, trackId) => {
       this.playback.setVolume(output.audio, output.stream, this.remoteAudioVolume(this.trackOwners.get(trackId)))
     })
+    this.notifyPlaybackReferences()
     const tasks: Array<Promise<void> | undefined> = [
       previous.bitrateKbps !== next.bitrateKbps ? this.applySenderBitrate(next.bitrateKbps) : undefined,
       this.applyOutputDevice(next.outputDeviceId).catch(() => undefined),
@@ -757,6 +787,7 @@ export class BrowserVoiceSession {
       output.audio.muted = selfDeaf
       if (!selfDeaf && output.audio.paused) this.playRemoteAudio(output, 'undeaf')
     })
+    this.notifyPlaybackReferences()
   }
 
   async startCamera(quality: CameraQuality) {
@@ -843,6 +874,8 @@ export class BrowserVoiceSession {
     })
     this.remoteOutputs.clear()
     this.playback.close()
+    this.notifyPlaybackReferences()
+    this.playbackReferenceListeners.clear()
     this.peer?.close()
     this.inputSender = null
     this.peer = null

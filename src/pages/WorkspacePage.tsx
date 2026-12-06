@@ -66,6 +66,7 @@ import { captureScreen, captureAudioMayIncludeVoice } from '../services/screenCa
 import { checkScreenEcho } from '../services/screenEchoCheck'
 import { streamErrorMessage } from '../services/streamErrors'
 import type { StreamAudioGain } from '../services/streamAudioGain'
+import type { StreamEchoCanceller } from '../services/streamEchoCanceller'
 import type { StreamPublishPipeline } from '../services/hdrPipeline'
 import { loadStreamPreferences, saveStreamPreferences, type StreamPreferences } from '../services/streamSettings'
 import type { BrowserVoiceSession } from '../services/voice'
@@ -269,6 +270,7 @@ export function WorkspacePage({ api, realtimeBaseUrl }: WorkspaceProps) {
   const streamPreferencesRef = useRef(streamPreferences)
   const streamCaptureRef = useRef<MediaStream | null>(null)
   const streamAudioGainRef = useRef<StreamAudioGain | null>(null)
+  const streamEchoCancellerRef = useRef<StreamEchoCanceller | null>(null)
   const streamPipelineRef = useRef<StreamPublishPipeline | null>(null)
   const serverStreamRef = useRef<BrowserServerStreamSession | null>(null)
   const p2pStreamPublisherRef = useRef<BrowserP2PStreamPublisher | null>(null)
@@ -615,6 +617,8 @@ export function WorkspacePage({ api, realtimeBaseUrl }: WorkspaceProps) {
     }
     pendingStreamRewatchRef.current = null
     streamAttemptRef.current++
+    streamEchoCancellerRef.current?.close()
+    streamEchoCancellerRef.current = null
     streamAudioGainRef.current?.close()
     streamAudioGainRef.current = null
     streamPipelineRef.current?.close()
@@ -657,6 +661,7 @@ export function WorkspacePage({ api, realtimeBaseUrl }: WorkspaceProps) {
 
     const media = voiceMediaRef.current
     voiceMediaRef.current = null
+    streamEchoCancellerRef.current?.setVoiceProvider(null)
     voicePreparationRef.current?.abort()
     voicePreparationRef.current = null
     media?.close()
@@ -1664,6 +1669,7 @@ export function WorkspacePage({ api, realtimeBaseUrl }: WorkspaceProps) {
       e2ee: e2ee ? { media: e2ee.media, onReceiverOwners: (owners) => e2ee.setReceiverOwners(owners) } : undefined,
     })
     voiceMediaRef.current = media
+    streamEchoCancellerRef.current?.setVoiceProvider(media)
     setVoiceEncryption({ active: !!e2ee, changedKeys: [] })
 
     try {
@@ -1731,11 +1737,24 @@ export function WorkspacePage({ api, realtimeBaseUrl }: WorkspaceProps) {
   }
 
   const diagnoseStreamEcho = async (signal: AbortSignal) => {
-    const audio = streamCaptureRef.current?.getAudioTracks()[0]
-    if (!audio?.enabled || audio.readyState !== 'live') throw new Error('Включите звук трансляции для проверки.')
+    const captureAudio = streamCaptureRef.current?.getAudioTracks()[0]
+    if (!captureAudio?.enabled || captureAudio.readyState !== 'live') throw new Error('Включите звук трансляции для проверки.')
+    const audio = streamAudioGainRef.current?.stream.getAudioTracks()[0] ?? captureAudio
     const microphone = voiceInputRef.current?.rawInputTrack()
     const output = voiceMediaRef.current?.currentOutputDeviceId() ?? voicePreferencesRef.current.outputDeviceId
-    const result = await checkScreenEcho(audio, microphone ?? null, output, signal)
+    const canceller = streamEchoCancellerRef.current
+    const result = await checkScreenEcho(
+      audio,
+      microphone ?? null,
+      output,
+      signal,
+      canceller
+        ? {
+            onPlaybackStream: (stream) => canceller.setProbeStream(stream),
+            settleMs: 450,
+          }
+        : undefined,
+    )
     clientDiagnostics.record('media', 'stream_echo_check', result.screen || result.microphone ? 'warn' : 'info', {
       screen_audio: result.screen,
       microphone: result.microphone,
@@ -1947,6 +1966,28 @@ export function WorkspacePage({ api, realtimeBaseUrl }: WorkspaceProps) {
       publishStream = audioGain.stream
       await audioGain.resume()
       if (streamAudioGainRef.current !== audioGain || streamRoleRef.current !== 'publisher') return
+      if (captureAudioMayIncludeVoice(capture)) {
+        const graph = audioGain.getGraph?.()
+        if (graph) {
+          try {
+            const { StreamEchoCanceller } = await import('../services/streamEchoCanceller')
+            const canceller = await StreamEchoCanceller.attach(graph, voiceMediaRef.current)
+            if (streamAudioGainRef.current !== audioGain || streamRoleRef.current !== 'publisher') {
+              canceller?.close()
+              return
+            }
+            if (canceller) {
+              canceller.setVoiceProvider(voiceMediaRef.current)
+              streamEchoCancellerRef.current = canceller
+              clientDiagnostics.record('media', 'stream_echo_canceller_attached', 'info')
+            }
+          } catch (failure) {
+            clientDiagnostics.record('media', 'stream_echo_canceller_failed', 'warn', {
+              error_name: failure instanceof Error ? failure.name : 'Error',
+            })
+          }
+        }
+      }
       setStreamMedia(publishStream)
       if (!restoring) { setStreamCinema(false); setStreamExpanded(true) }
 
@@ -2006,7 +2047,7 @@ export function WorkspacePage({ api, realtimeBaseUrl }: WorkspaceProps) {
       if (!trackStreamRequest(requestId, 'start')) throw new Error('Realtime-соединение недоступно')
       if (preferences.includeAudio && capture.getAudioTracks().length === 0) {
         setStreamError('Браузер не передал звук выбранного источника. Видео продолжает транслироваться.')
-      } else if (captureAudioMayIncludeVoice(capture)) {
+      } else if (captureAudioMayIncludeVoice(capture) && !streamEchoCancellerRef.current) {
         setStreamError('Общий звук может вернуть зрителям их голоса. Проверка эха доступна в настройках трансляции.')
       }
     } catch (error) {
@@ -2276,6 +2317,7 @@ export function WorkspacePage({ api, realtimeBaseUrl }: WorkspaceProps) {
         e2ee: e2ee ? { media: e2ee.media, onReceiverOwners: (owners) => e2ee.setReceiverOwners(owners) } : undefined,
       })
       voiceMediaRef.current = media
+      streamEchoCancellerRef.current?.setVoiceProvider(media)
       setVoiceEncryption((current) => ({ active: !!e2ee, changedKeys: current.changedKeys }))
       await media.start(pending.selfMute, pending.selfDeaf, voicePreferencesRef.current)
       if (!isCurrent() || voiceSessionRef.current !== pending) {
@@ -2399,6 +2441,7 @@ export function WorkspacePage({ api, realtimeBaseUrl }: WorkspaceProps) {
     const muted = !streamAudioMuted
     // The publish pipeline forwards these same track objects.
     capture.getAudioTracks().forEach((track) => { track.enabled = !muted })
+    streamEchoCancellerRef.current?.setMuted(muted)
     setStreamAudioMuted(muted)
   }
 
@@ -2462,6 +2505,9 @@ export function WorkspacePage({ api, realtimeBaseUrl }: WorkspaceProps) {
     void voiceMediaRef.current?.applyPreferences(next).catch((error: unknown) => {
       notify(voiceErrorMessage(error), 'error')
     })
+    if (previous.outputDeviceId !== next.outputDeviceId) {
+      streamEchoCancellerRef.current?.reset()
+    }
 
     const active = voiceSessionRef.current
     if (active && previous.inputMode !== next.inputMode) {
