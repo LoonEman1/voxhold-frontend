@@ -430,7 +430,7 @@ export class StreamEchoCancellerDSP {
       const er = this.errSpecRe[k]!
       const ei = this.errSpecIm[k]!
       const errPower = er * er + ei * ei
-      const denom = Math.max(weightedPower, this.smoothSX[k]! * invPartitions) + 0.8 * errPower + 1e-8
+      const denom = Math.max(weightedPower, this.smoothSX[k]! * invPartitions) + 1.5 * errPower + 1e-8
 
       for (let m = 0; m < PARTITIONS; m += 1) {
         const step = (0.55 * this.partitionGain[m]!) / denom
@@ -489,7 +489,7 @@ export class StreamEchoCancellerDSP {
         energyEm = energyEs
         channel.mainActive = true
         channel.smoothEm = channel.smoothEs
-      } else if (channel.mainActive && channel.smoothEs > 1.35 * channel.smoothEm) {
+      } else if (channel.mainActive && channel.smoothEs > 1.05 * channel.smoothEm) {
         channel.wsRe.set(channel.wmRe)
         channel.wsIm.set(channel.wmIm)
         channel.smoothEs = channel.smoothEm

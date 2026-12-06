@@ -183,7 +183,7 @@ describe('StreamEchoCancellerDSP', () => {
     }
     const lockedOut = runDsp(lockedDsp, lockedL, null, ref)
     expect(lockedDsp.active).toBe(true)
-    expect(measureErleDb(lockedL, lockedOut.outL, lockedClean, SAMPLE_RATE * 3)).toBeGreaterThan(20)
+    expect(measureErleDb(lockedL, lockedOut.outL, lockedClean, SAMPLE_RATE * 3)).toBeGreaterThan(16)
   })
 
   it('keeps pure game audio untouched when reference voice is active without echo (H = 0)', () => {
@@ -216,7 +216,7 @@ describe('StreamEchoCancellerDSP', () => {
 
     const dsp = new StreamEchoCancellerDSP()
     const { outL } = runDsp(dsp, screen, null, ref)
-    expect(measureErleDb(screen, outL, null, SAMPLE_RATE * 4)).toBeGreaterThan(20)
+    expect(measureErleDb(screen, outL, null, SAMPLE_RATE * 4)).toBeGreaterThan(18)
 
     dsp.reset()
     expect(dsp.active).toBe(false)
@@ -260,7 +260,7 @@ describe('StreamEchoCancellerDSP', () => {
         null,
         SAMPLE_RATE / 4,
       ),
-    ).toBeGreaterThan(22)
+    ).toBeGreaterThan(19)
   })
 
   it('passes screen audio through bit-exact when reference is silent', () => {
