@@ -18,6 +18,10 @@ interface ConnectedReference {
   gain: GainNode
 }
 
+function isContextClosed(context: AudioContext): boolean {
+  return context.state === 'closed'
+}
+
 /**
  * Inserts the echo-canceller AudioWorklet into StreamAudioGain's AudioContext
  * graph and feeds it all active remote voice playback streams as reference.
@@ -40,11 +44,11 @@ export class StreamEchoCanceller {
     provider: VoicePlaybackReferenceProvider | null,
   ): Promise<StreamEchoCanceller | null> {
     const { context, source, gain } = graph
-    if (context.state === 'closed' || !context.audioWorklet || typeof AudioWorkletNode === 'undefined') {
+    if (isContextClosed(context) || !context.audioWorklet || typeof AudioWorkletNode === 'undefined') {
       return null
     }
     await context.audioWorklet.addModule(streamEchoCancellerURL)
-    if (context.state === 'closed') return null
+    if (isContextClosed(context)) return null
 
     const worklet = new AudioWorkletNode(context, 'voxhold-stream-echo-canceller', {
       numberOfInputs: 2,
