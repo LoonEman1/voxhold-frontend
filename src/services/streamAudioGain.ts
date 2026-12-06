@@ -47,6 +47,11 @@ export class StreamAudioGain {
   get suspended() { return this.context?.state === 'suspended' }
   async resume() { if (this.context?.state === 'suspended') await this.context.resume() }
 
+  getGraph(): { context: AudioContext; source: MediaStreamAudioSourceNode; gain: GainNode } | null {
+    if (!this.context || !this.source || !this.gain) return null
+    return { context: this.context, source: this.source, gain: this.gain }
+  }
+
   close() {
     if (this.remoteSink) {
       this.remoteSink.pause()

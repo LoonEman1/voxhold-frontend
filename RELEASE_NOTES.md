@@ -1,3 +1,29 @@
+# Voxhold Frontend 2.7.4
+
+Патч подавления эха голосов собеседников при трансляции экрана с виртуальными
+аудиомикшерами. Изменения совместимы с бэкендом 2.7.3 — обновление бэкенда и
+новые миграции не требуются.
+
+- **Подавление эха голосов при работе виртуальных микшеров** (**FxSound**,
+  **VoiceMeeter**, **VB-Audio**, **SteelSeries Sonar**, **Wave Link**): при
+  захвате системного эндпоинта по умолчанию (`restrictOwnAudio: false`)
+  автоматически подключается ленивый `AudioWorklet`-фильтр (двухконтурный
+  пропорциональный PBFDAF), который вычитает голоса участников голосового канала
+  из звука трансляции без возврата дублирования звука игры.
+- **Синхронизация референса и диагностики**: эхоподавитель отслеживает активные
+  входящие потоки `BrowserVoiceSession` и `AudioPlaybackMixer` (включая общую и
+  персональную громкость, усиление >100% и `deafen`), учитывает отключение звука
+  трансляции, сбрасывается при смене устройства вывода и интегрирован с
+  кнопкой «Проверить эхо» в настройках стрима.
+
+English: automatically cancel remote voice chat echo during screen shares on
+virtual audio mixers (FxSound, VoiceMeeter, VB-Audio, SteelSeries Sonar, Wave
+Link) via a lazy-loaded dual-path PBFDAF AudioWorklet without reintroducing
+game-audio doubling; sync live voice playback gains/streams, mute, output-device
+changes, and the built-in stream echo check.
+
+[Фронтенд-ПР #137](https://github.com/LoonEman1/voxhold-frontend/pull/137)
+
 # Voxhold Frontend 2.7.3
 
 Патч звука трансляций, производительности медиа, стабильности переподключения
