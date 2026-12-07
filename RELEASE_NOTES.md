@@ -1,3 +1,32 @@
+# Voxhold Frontend 2.7.5
+
+Патч подавления нелинейного и громкого остаточного эха голосов при трансляции
+экрана через виртуальные аудиомикшеры. Изменения совместимы с бэкендом 2.7.3 —
+обновление бэкенда и новые миграции не требуются.
+
+- **Двухступенчатое подавление нелинейного эха микшеров** (**FxSound**,
+  **VoiceMeeter**, **VB-Audio**, **SteelSeries Sonar**, **Wave Link**): окно
+  адаптивного фильтра расширено до 512 мс при 48 кГц с 64-биновым PHAT-поиском
+  задержки, мгновенной α-проекцией под динамическую компрессию/лимитер на
+  громкой речи (без сброса и байпаса фильтра) и 512-точечным WOLA Wiener
+  пост-фильтром (RES), подавляющим гармоники сатурации/эксайтера, фазовый сдвиг
+  при дрейфе клока и хвосты реверберации при сохранении звука игры в double-talk.
+- **Точный референс-тракт и личные звонки**: `StreamAudioGain` закреплён на
+  частоте дискретизации 48 кГц (без потери битрейта Opus), референс голоса берёт
+  прямой WebRTC-поток с учётом усиления >100% и симметричным ограничением
+  `[-1, 1]` как у `HTMLAudioElement`, детекция микшеров запускается сразу после
+  доступа к микрофону, а подавление эха подключено и к демонстрации экрана в
+  личных звонках (`ConversationCall`).
+
+English: eliminate residual nonlinear/loud-speech voice echo on virtual audio
+mixers (FxSound, VoiceMeeter) by upgrading the stream echo canceller to a
+512 ms 48 kHz dual-path PBFDAF with PHAT delay locking, instantaneous
+compressor/limiter gain projection, and a 512-pt WOLA Wiener residual echo
+suppressor, plus direct `[-1, 1]`-clamped WebRTC reference feeds and direct-call
+screen-share echo cancellation.
+
+[Фронтенд-ПР #140](https://github.com/LoonEman1/voxhold-frontend/pull/140)
+
 # Voxhold Frontend 2.7.4
 
 Патч подавления эха голосов собеседников при трансляции экрана с виртуальными
