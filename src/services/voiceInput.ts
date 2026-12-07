@@ -1,5 +1,6 @@
 import { noiseGateOpenLevel, normalizeVoicePreferences, type VoicePreferences } from './voiceSettings'
 import { clientDiagnostics } from '../platform/clientDiagnostics'
+import { refreshVirtualAudioMixerDetection } from './screenCapture'
 import voiceGateURL from './voiceGate.worklet.ts?worker&url'
 
 export interface VoiceInputChain {
@@ -106,6 +107,7 @@ export class BrowserVoiceInput {
     this.attachLifecycleListeners(chain)
     this.chain = chain
     chain.track.enabled = this.enabled
+    void refreshVirtualAudioMixerDetection()
     clientDiagnostics.record('media', 'voice_input_ready', 'info', {
       processing_path: chain.worklet ? 'audio_worklet' : chain.context ? 'compatibility' : 'raw',
       sample_rate: chain.track.getSettings?.().sampleRate ?? null,
@@ -228,6 +230,7 @@ export class BrowserVoiceInput {
     this.attachLifecycleListeners(replacement)
     this.chain = replacement
     replacement.track.enabled = this.enabled
+    void refreshVirtualAudioMixerDetection()
     this.emitReplaced(replacement.track)
     if (previous) this.disposeChain(previous)
   }

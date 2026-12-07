@@ -1,5 +1,15 @@
 import { MAX_STREAM_VOLUME } from './streamSettings'
 
+const STREAM_SAMPLE_RATE = 48_000
+
+function createStreamAudioContext(): AudioContext {
+  try {
+    return new AudioContext({ sampleRate: STREAM_SAMPLE_RATE })
+  } catch {
+    return new AudioContext()
+  }
+}
+
 /** Adjust stream audio without renegotiation or local monitoring. */
 export class StreamAudioGain {
   readonly stream: MediaStream
@@ -13,7 +23,7 @@ export class StreamAudioGain {
     const tracks = input.getAudioTracks()
     this.stream = input
     if (!tracks.length) return
-    const context = new AudioContext()
+    const context = createStreamAudioContext()
     try {
       this.context = context
       // Chromium does not pump remote WebRTC audio into MediaStreamAudioSourceNode

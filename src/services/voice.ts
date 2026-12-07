@@ -143,8 +143,8 @@ export class BrowserVoiceSession {
     if (this.closed) return []
     return Array.from(this.remoteOutputs, ([id, output]) => ({
       id,
-      stream: output.audio.srcObject instanceof MediaStream ? output.audio.srcObject : output.stream,
-      gain: this.selfDeaf || output.audio.muted ? 0 : output.audio.volume,
+      stream: output.stream,
+      gain: this.selfDeaf || output.audio.muted ? 0 : this.playback.effectiveVolume(output.audio),
     }))
   }
   subscribePlaybackReferences(listener: () => void) {

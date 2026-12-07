@@ -1,5 +1,8 @@
 import { describe, expect, it } from 'vitest'
-import { StreamEchoCancellerDSP } from './streamEchoCancellerDSP'
+import {
+  STREAM_ECHO_CANCELLER_LATENCY_SAMPLES,
+  StreamEchoCancellerDSP,
+} from './streamEchoCancellerDSP'
 
 const SAMPLE_RATE = 48_000
 
@@ -65,7 +68,7 @@ function runDsp(
   return { outL, outR }
 }
 
-/** Measures ERLE in dB, accounting for the fixed 512-sample pipeline latency. */
+/** Measures ERLE in dB, accounting for the fixed pipeline latency. */
 function measureErleDb(
   screen: Float32Array,
   output: Float32Array,
@@ -73,7 +76,7 @@ function measureErleDb(
   startSample: number,
   endSample = screen.length,
 ): number {
-  const latency = 512
+  const latency = STREAM_ECHO_CANCELLER_LATENCY_SAMPLES
   let echoPower = 0
   let residualPower = 0
   for (let i = startSample; i < endSample; i += 1) {
@@ -88,8 +91,29 @@ function measureErleDb(
   return 10 * Math.log10((echoPower + 1e-12) / (residualPower + 1e-12))
 }
 
+/** Measures near-end signal-to-distortion ratio in dB during double-talk. */
+function measureNearEndSdrDb(
+  output: Float32Array,
+  cleanNearEnd: Float32Array,
+  startSample: number,
+  endSample = output.length,
+): number {
+  const latency = STREAM_ECHO_CANCELLER_LATENCY_SAMPLES
+  let signalPower = 0
+  let distortionPower = 0
+  for (let i = startSample; i < endSample; i += 1) {
+    const idx = i - latency
+    if (idx < 0) continue
+    const near = cleanNearEnd[idx]!
+    const err = output[i]! - near
+    signalPower += near * near
+    distortionPower += err * err
+  }
+  return 10 * Math.log10((signalPower + 1e-12) / (distortionPower + 1e-12))
+}
+
 describe('StreamEchoCancellerDSP', () => {
-  it.each([20, 65, 140, 250])(
+  it.each([20, 65, 140, 250, 420])(
     'achieves >22 dB ERLE across %i ms loopback delay at 48 kHz',
     (delayMs) => {
       const length = SAMPLE_RATE * 4
@@ -183,7 +207,8 @@ describe('StreamEchoCancellerDSP', () => {
     }
     const lockedOut = runDsp(lockedDsp, lockedL, null, ref)
     expect(lockedDsp.active).toBe(true)
-    expect(measureErleDb(lockedL, lockedOut.outL, lockedClean, SAMPLE_RATE * 3)).toBeGreaterThan(16)
+    expect(measureErleDb(lockedL, lockedOut.outL, lockedClean, SAMPLE_RATE * 3)).toBeGreaterThan(18)
+    expect(measureNearEndSdrDb(lockedOut.outL, lockedClean, SAMPLE_RATE * 3)).toBeGreaterThan(10)
   })
 
   it('keeps pure game audio untouched when reference voice is active without echo (H = 0)', () => {
@@ -196,7 +221,7 @@ describe('StreamEchoCancellerDSP', () => {
     const { outL, outR } = runDsp(dsp, gameL, gameR, ref)
     expect(dsp.active).toBe(false)
 
-    const latency = 512
+    const latency = STREAM_ECHO_CANCELLER_LATENCY_SAMPLES
     for (let i = latency; i < length; i += 1) {
       expect(outL[i]).toBe(gameL[i - latency])
       expect(outR![i]).toBe(gameR[i - latency])
@@ -273,10 +298,95 @@ describe('StreamEchoCancellerDSP', () => {
     const { outL, outR } = runDsp(dsp, gameL, gameR, silentRef)
     expect(dsp.active).toBe(false)
 
-    const latency = 512
+    const latency = STREAM_ECHO_CANCELLER_LATENCY_SAMPLES
     for (let i = latency; i < length; i += 1) {
       expect(outL[i]).toBe(gameL[i - latency])
       expect(outR![i]).toBe(gameR[i - latency])
     }
+  })
+
+  it('suppresses loud shouts (>25 dB ERLE) through FxSound Dynamic Boost, limiter clipping, clarity exciter, and ambience', () => {
+    const length = SAMPLE_RATE * 6
+    const baseSpeech = makeSpeechLikeSignal(length, 1111)
+    const ref = new Float32Array(length)
+    // Conversational bursts: normal speech (0.22), loud shouts (0.95), and pauses
+    for (let i = 0; i < length; i += 1) {
+      const sec = i / SAMPLE_RATE
+      if ((sec >= 0.1 && sec < 1.3) || (sec >= 3.2 && sec < 4.2)) {
+        ref[i] = 0.38 * baseSpeech[i]!
+      } else if ((sec >= 1.5 && sec < 2.6) || (sec >= 4.4 && sec < 5.7)) {
+        ref[i] = 1.65 * baseSpeech[i]! // Loud shout
+      }
+    }
+
+    const delaySamples = Math.round(0.115 * SAMPLE_RATE) // 115 ms
+    const ambienceDelay = Math.round(0.14 * SAMPLE_RATE) // +140 ms ambience tail
+    const screen = new Float32Array(length)
+    let env = 0
+    const atk = Math.exp(-1 / (0.008 * SAMPLE_RATE))
+    const rel = Math.exp(-1 / (0.12 * SAMPLE_RATE))
+    let lp = 0
+    for (let i = delaySamples; i < length; i += 1) {
+      const x = ref[i - delaySamples]!
+      const absX = Math.abs(x)
+      env = absX > env ? atk * env + (1 - atk) * absX : rel * env + (1 - rel) * absX
+      // FxSound Dynamic Boost (~2.3x on normal speech, dropping to ~0.78x on loud shouts)
+      const gain = env <= 0.12 ? 2.3 : Math.max(0.78, 2.3 - (env - 0.12) * 3.8)
+      const driven = gain * x
+      // Brickwall tanh limiter + Clarity cubic harmonic exciter
+      const limited = Math.tanh(driven * 1.15) * 0.88
+      const clarity = 0.08 * limited * limited * limited
+      lp = 0.3 * lp + 0.7 * (limited + clarity)
+      const tail = i >= delaySamples + ambienceDelay ? 0.12 * screen[i - ambienceDelay]! : 0
+      screen[i] = lp + tail
+    }
+
+    const dsp = new StreamEchoCancellerDSP()
+    const { outL } = runDsp(dsp, screen, null, ref)
+    expect(dsp.active).toBe(true)
+
+    const erleShout1 = measureErleDb(screen, outL, null, Math.round(1.65 * SAMPLE_RATE), Math.round(2.55 * SAMPLE_RATE))
+    const erleShout2 = measureErleDb(screen, outL, null, Math.round(4.55 * SAMPLE_RATE), Math.round(5.65 * SAMPLE_RATE))
+    expect(erleShout1).toBeGreaterThan(25)
+    expect(erleShout2).toBeGreaterThan(25)
+  })
+
+  it('converges quickly on the first short utterance (<300 ms at 180 ms delay, 1.8x boost)', () => {
+    const length = SAMPLE_RATE * 2
+    const delaySamples = Math.round(0.18 * SAMPLE_RATE)
+    const ref = makeSpeechLikeSignal(length, 2222)
+    const screen = new Float32Array(length)
+    for (let i = delaySamples; i < length; i += 1) {
+      screen[i] = 1.8 * ref[i - delaySamples]!
+    }
+
+    const dsp = new StreamEchoCancellerDSP()
+    const { outL } = runDsp(dsp, screen, null, ref)
+    expect(dsp.active).toBe(true)
+
+    const start = Math.round((0.18 + 0.22) * SAMPLE_RATE) + STREAM_ECHO_CANCELLER_LATENCY_SAMPLES
+    const end = Math.round((0.18 + 0.6) * SAMPLE_RATE) + STREAM_ECHO_CANCELLER_LATENCY_SAMPLES
+    expect(measureErleDb(screen, outL, null, start, end)).toBeGreaterThan(18)
+  })
+
+  it('tracks continuous VoiceMeeter sample-clock drift (80 ppm over 5 seconds)', () => {
+    const length = SAMPLE_RATE * 5
+    const baseDelay = Math.round(0.085 * SAMPLE_RATE)
+    const ref = makeSpeechLikeSignal(length, 3333)
+    const screen = new Float32Array(length)
+    for (let i = baseDelay + 30; i < length; i += 1) {
+      const drift = i * 80e-6 // 80 ppm continuous clock skew (~3.84 samples/sec)
+      const exactIdx = i - baseDelay - drift
+      const idx0 = Math.floor(exactIdx)
+      const frac = exactIdx - idx0
+      if (idx0 >= 0 && idx0 + 1 < length) {
+        screen[i] = 0.85 * ((1 - frac) * ref[idx0]! + frac * ref[idx0 + 1]!)
+      }
+    }
+
+    const dsp = new StreamEchoCancellerDSP()
+    const { outL } = runDsp(dsp, screen, null, ref)
+    expect(dsp.active).toBe(true)
+    expect(measureErleDb(screen, outL, null, SAMPLE_RATE * 4)).toBeGreaterThan(20)
   })
 })

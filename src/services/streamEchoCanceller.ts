@@ -12,10 +12,13 @@ export interface StreamAudioGraph {
   gain: AudioNode
 }
 
+const HTML_AUDIO_CLAMP_CURVE = new Float32Array([-1, 1])
+
 interface ConnectedReference {
   stream: MediaStream
   source: MediaStreamAudioSourceNode
   gain: GainNode
+  clipper: WaveShaperNode | null
 }
 
 function isContextClosed(context: AudioContext): boolean {
@@ -100,12 +103,7 @@ export class StreamEchoCanceller {
     }
     if (!stream || stream.getAudioTracks().length === 0 || this.graph.context.state === 'closed') return
     try {
-      const source = this.graph.context.createMediaStreamSource(stream)
-      const gain = this.graph.context.createGain()
-      gain.gain.value = 1
-      source.connect(gain)
-      gain.connect(this.refMixGain)
-      this.probe = { stream, source, gain }
+      this.probe = this.connectReference(stream, 1)
     } catch {
       this.probe = null
     }
@@ -146,21 +144,36 @@ export class StreamEchoCanceller {
         continue
       }
       try {
-        const source = this.graph.context.createMediaStreamSource(next.stream)
-        const gain = this.graph.context.createGain()
-        gain.gain.value = Math.max(0, Number.isFinite(next.gain) ? next.gain : 1)
-        source.connect(gain)
-        gain.connect(this.refMixGain)
-        this.references.set(next.id, { stream: next.stream, source, gain })
+        const gainValue = Math.max(0, Number.isFinite(next.gain) ? next.gain : 1)
+        this.references.set(next.id, this.connectReference(next.stream, gainValue))
       } catch {
         // Ignore dead or trackless streams; the next playback notification will resync.
       }
     }
   }
 
+  private connectReference(stream: MediaStream, gainValue: number): ConnectedReference {
+    const { context } = this.graph
+    const source = context.createMediaStreamSource(stream)
+    const gain = context.createGain()
+    gain.gain.value = gainValue
+    source.connect(gain)
+    let clipper: WaveShaperNode | null = null
+    if (typeof context.createWaveShaper === 'function') {
+      clipper = context.createWaveShaper()
+      clipper.curve = HTML_AUDIO_CLAMP_CURVE
+      gain.connect(clipper)
+      clipper.connect(this.refMixGain)
+    } else {
+      gain.connect(this.refMixGain)
+    }
+    return { stream, source, gain, clipper }
+  }
+
   private disconnectEntry(entry: ConnectedReference): void {
     try { entry.source.disconnect() } catch { /* already detached */ }
     try { entry.gain.disconnect() } catch { /* already detached */ }
+    try { entry.clipper?.disconnect() } catch { /* already detached */ }
   }
 
   close(): void {
