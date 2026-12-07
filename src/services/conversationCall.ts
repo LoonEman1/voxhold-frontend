@@ -3,18 +3,27 @@ import type { CallMember, CallState, CallSignal } from '../domain/community'
 import { parseWebRTCConfig } from './webrtcConfig'
 import { loadVoicePreferences } from './voiceSettings'
 import { captureScreen } from './stream'
+import { captureAudioMayIncludeVoice, refreshVirtualAudioMixerDetection } from './screenCapture'
 import { loadStreamPreferences } from './streamSettings'
+import type { StreamAudioGain } from './streamAudioGain'
+import type { StreamEchoCanceller, VoicePlaybackReferenceProvider } from './streamEchoCanceller'
+import type { VoicePlaybackReferenceSource } from './voice'
 import { CallE2EE, createKeyDirectory } from './e2ee/voiceE2EE'
 import { e2eeTransformMode } from './e2ee/mediaTransform'
 import { IndexedDBStore, ensureDevice } from './e2ee/deviceKeys'
 import { CameraCapture, configureCameraSender, type CameraQuality } from './camera'
 
 interface Peer { member: CallMember; pc: RTCPeerConnection; makingOffer: boolean; ignoreOffer: boolean; settingAnswer: boolean; pending: RTCIceCandidateInit[]; serial: Promise<void>; media:MediaStream; screenSharing:boolean; screenRevision:number; cameraSharing:boolean; cameraStreamId:string; cameraMedia:MediaStream; trackStreams:Map<string,string>; cameraStreamIds:Set<string> }
-export class ConversationCall {
+export class ConversationCall implements VoicePlaybackReferenceProvider {
   readonly sessionId = crypto.randomUUID()
   private peers = new Map<number, Peer>()
   private microphone: MediaStream | null = null
   private screen: MediaStream | null = null
+  private rawScreen: MediaStream | null = null
+  private screenAudioGain: StreamAudioGain | null = null
+  private screenEchoCanceller: StreamEchoCanceller | null = null
+  private playbackGain = 1
+  private readonly playbackReferenceListeners = new Set<() => void>()
   private camera: CameraCapture
   private cameraSenders = new Map<Peer, RTCRtpSender>()
   private configuration: RTCConfiguration = {}
@@ -48,11 +57,35 @@ export class ConversationCall {
   }
   setToken(token: string) { this.credentials = token }
   private get token() { return typeof this.credentials === 'string' ? this.credentials : this.credentials() }
+  setPlaybackGain(gain: number) {
+    const clamped = Math.max(0, Math.min(4, Number.isFinite(gain) ? gain : 1))
+    if (this.playbackGain === clamped) return
+    this.playbackGain = clamped
+    this.notifyPlaybackReferences()
+  }
+  playbackReferenceSources(): VoicePlaybackReferenceSource[] {
+    if (this.closed) return []
+    const sources: VoicePlaybackReferenceSource[] = []
+    for (const [id, peer] of this.peers) {
+      if (typeof peer.media.getAudioTracks === 'function' && peer.media.getAudioTracks().length > 0) {
+        sources.push({ id: String(id), stream: peer.media, gain: this.playbackGain })
+      }
+    }
+    return sources
+  }
+  subscribePlaybackReferences(listener: () => void) {
+    this.playbackReferenceListeners.add(listener)
+    return () => { this.playbackReferenceListeners.delete(listener) }
+  }
+  private notifyPlaybackReferences() {
+    this.playbackReferenceListeners.forEach((listener) => listener())
+  }
   async start() {
     const preferences = loadVoicePreferences()
     const microphone = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: preferences.echoCancellation, noiseSuppression: preferences.noiseSuppression, autoGainControl: preferences.autoGainControl, ...(preferences.inputDeviceId ? { deviceId: { exact: preferences.inputDeviceId } } : {}) }, video: false })
     if (this.closed) { microphone.getTracks().forEach((t) => t.stop()); return }
     this.microphone = microphone
+    void refreshVirtualAudioMixerDetection()
     try {
       this.configuration = parseWebRTCConfig(await this.api.webrtc.config(this.token, this.controller.signal))
       if (this.closed) return
@@ -128,7 +161,7 @@ export class ConversationCall {
     if (!mine || mine.session_id !== this.sessionId) { if(this.joined){this.close();this.callbacks.ended()} return }
     this.revision=state.revision
     const remote = state.members.filter((m) => m.user_id !== this.userId)
-    for (const [id, peer] of this.peers) if (!remote.some((m) => m.user_id === id && m.session_id === peer.member.session_id)) { peer.pc.close(); this.cameraSenders.delete(peer); this.peers.delete(id); this.callbacks.removed(id); this.callbacks.remoteCamera?.(id, null) }
+    for (const [id, peer] of this.peers) if (!remote.some((m) => m.user_id === id && m.session_id === peer.member.session_id)) { peer.pc.close(); this.cameraSenders.delete(peer); this.peers.delete(id); this.callbacks.removed(id); this.callbacks.remoteCamera?.(id, null); this.notifyPlaybackReferences() }
     for (const member of remote) if (!this.peers.has(member.user_id)) this.addPeer(member)
     if (this.e2ee) {
       this.e2ee.setParticipants(state.members.map((m) => ({ connectionId: `${m.user_id}:${m.session_id}`, userId: m.user_id, deviceId: m.e2ee_device_id })))
@@ -147,7 +180,7 @@ export class ConversationCall {
       encrypted?.media.attachReceiver(receiver, track.kind === 'video' ? 'video' : 'audio', `peer:${member.user_id}`)
       peer.trackStreams.set(track.id, streams?.[0]?.id ?? '')
       this.refreshPeerMedia(peer)
-      const remove = () => { peer.media.removeTrack(track); peer.cameraMedia.removeTrack(track); this.callbacks.media(member.user_id, peer.media); this.callbacks.remoteCamera?.(member.user_id, peer.cameraMedia.getVideoTracks().length ? peer.cameraMedia : null) }
+      const remove = () => { peer.media.removeTrack(track); peer.cameraMedia.removeTrack(track); this.callbacks.media(member.user_id, peer.media); this.callbacks.remoteCamera?.(member.user_id, peer.cameraMedia.getVideoTracks().length ? peer.cameraMedia : null); this.notifyPlaybackReferences() }
       track.onended = remove
       track.onmute = () => { if (track.kind === 'video') remove() }
       track.onunmute = () => this.refreshPeerMedia(peer)
@@ -245,20 +278,68 @@ export class ConversationCall {
     if (this.screen) { this.stopScreen(); return }
     this.screenPending = true
     try {
-      const stream = await captureScreen(loadStreamPreferences())
-      if (this.closed) { stream.getTracks().forEach((t) => t.stop()); return }
-      this.screen = stream; this.screenRevision++
+      const preferences = loadStreamPreferences()
+      const rawStream = await captureScreen(preferences)
+      if (this.closed) { rawStream.getTracks().forEach((t) => t.stop()); return }
+      let publishStream = rawStream
+      let audioGain: StreamAudioGain | null = null
+      let echoCanceller: StreamEchoCanceller | null = null
+      const hasAudio = typeof rawStream.getAudioTracks === 'function' && rawStream.getAudioTracks().length > 0
+      if (hasAudio && typeof AudioContext !== 'undefined' && captureAudioMayIncludeVoice(rawStream)) {
+        try {
+          const [{ StreamAudioGain }, { StreamEchoCanceller }] = await Promise.all([
+            import('./streamAudioGain'),
+            import('./streamEchoCanceller'),
+          ])
+          audioGain = new StreamAudioGain(rawStream, preferences.publishVolume)
+          publishStream = audioGain.stream
+          await audioGain.resume()
+          if (!this.closed) {
+            const graph = audioGain.getGraph()
+            if (graph) echoCanceller = await StreamEchoCanceller.attach(graph, this)
+          }
+        } catch {
+          echoCanceller?.close()
+          echoCanceller = null
+          audioGain?.close()
+          audioGain = null
+          publishStream = rawStream
+        }
+        if (this.closed) {
+          echoCanceller?.close()
+          audioGain?.close()
+          rawStream.getTracks().forEach((t) => t.stop())
+          return
+        }
+      }
+      this.rawScreen = rawStream
+      this.screenAudioGain = audioGain
+      this.screenEchoCanceller = echoCanceller
+      this.screen = publishStream; this.screenRevision++
       this.broadcastMedia()
-      for (const peer of this.peers.values()) for (const track of stream.getTracks()) this.addTrack(peer, track, stream)
-      stream.getVideoTracks()[0]?.addEventListener('ended', () => { if (this.screen === stream) this.stopScreen() }, { once: true })
-      this.callbacks.screen(true, stream)
+      for (const peer of this.peers.values()) for (const track of publishStream.getTracks()) this.addTrack(peer, track, publishStream)
+      rawStream.getVideoTracks?.()[0]?.addEventListener('ended', () => { if (this.rawScreen === rawStream) this.stopScreen() }, { once: true })
+      this.callbacks.screen(true, publishStream)
     } finally { this.screenPending = false }
   }
   private stopScreen() {
-    const stream = this.screen; if (!stream) return; this.screen = null;this.screenRevision++
+    const stream = this.screen
+    const raw = this.rawScreen
+    if (!stream && !raw) return
+    this.screen = null
+    this.rawScreen = null
+    this.screenRevision++
+    this.screenEchoCanceller?.close()
+    this.screenEchoCanceller = null
+    this.screenAudioGain?.close()
+    this.screenAudioGain = null
     this.broadcastMedia()
-    for (const peer of this.peers.values()) for (const sender of peer.pc.getSenders()) if (sender.track && stream.getTracks().includes(sender.track)) peer.pc.removeTrack(sender)
-    stream.getTracks().forEach((t) => t.stop()); this.callbacks.screen(false)
+    if (stream) {
+      for (const peer of this.peers.values()) for (const sender of peer.pc.getSenders()) if (sender.track && stream.getTracks().includes(sender.track)) peer.pc.removeTrack(sender)
+      stream.getTracks().forEach((t) => t.stop())
+    }
+    if (raw && raw !== stream) raw.getTracks().forEach((t) => t.stop())
+    this.callbacks.screen(false)
   }
   private async leaveRemote() {
     await this.api.community.request(this.token, `/conversations/${this.conversationId}/call`, 'DELETE', { session_id: this.sessionId }).catch(() => undefined)
@@ -290,6 +371,7 @@ export class ConversationCall {
     for (const streamId of peer.cameraStreamIds) if (streamId !== peer.cameraStreamId && ![...peer.trackStreams.values()].includes(streamId)) peer.cameraStreamIds.delete(streamId)
     this.callbacks.media(peer.member.user_id, peer.media)
     this.callbacks.remoteCamera?.(peer.member.user_id, peer.cameraMedia.getVideoTracks().length ? peer.cameraMedia : null)
+    this.notifyPlaybackReferences()
   }
   private attachCamera(peer: Peer, stream: MediaStream) {
     const track = stream.getVideoTracks()[0]!
@@ -326,6 +408,8 @@ export class ConversationCall {
     for (const peer of this.peers.values()) peer.pc.close(); this.peers.clear()
     this.e2ee?.close(); this.e2ee = null
     this.microphone?.getTracks().forEach((t) => t.stop()); this.microphone = null; this.stopScreen()
+    this.notifyPlaybackReferences()
+    this.playbackReferenceListeners.clear()
     this.earlySignals = []
     void this.leaveRemote()
   }

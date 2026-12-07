@@ -53,6 +53,7 @@ it('uses native volume up to 100%, then applies real gain and keeps one context 
   const output = first.srcObject
   mixer.setVolume(first, input, .3)
   expect(first.srcObject).toBe(output)
+  expect(mixer.effectiveVolume(first)).toBe(0.3)
   expect(context.nodes[0]!.gain.setTargetAtTime).toHaveBeenLastCalledWith(.3, 0, .01)
   mixer.remove(first)
   expect(backingAudio.srcObject).toBeNull()
@@ -91,10 +92,12 @@ it('keeps incoming tracks audible while the shared context cannot start', () => 
   expect(first.srcObject).toBe(firstInput)
   expect(second.srcObject).toBe(secondInput)
   expect(first.volume).toBe(1)
+  expect(mixer.effectiveVolume(first)).toBe(1)
   const context = Context.instances[0]!
   mixer.setVolume(second, secondInput, .5)
   context.setState('running')
   expect(first.srcObject).not.toBe(firstInput)
+  expect(mixer.effectiveVolume(first)).toBe(2)
   expect(second.srcObject).toBe(secondInput)
   expect(second.volume).toBe(.5)
   mixer.close()

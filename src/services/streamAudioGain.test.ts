@@ -65,3 +65,29 @@ it('creates a muted remote sink for remote streams and cleans it up on close', (
   expect(sink.pause).toHaveBeenCalledOnce()
   expect(sink.srcObject).toBeNull()
 })
+
+it('pins StreamAudioGain AudioContext to 48 kHz and falls back when options throw', () => {
+  const video = { kind: 'video', stop: vi.fn() }, audio = { kind: 'audio', stop: vi.fn() }, processed = { kind: 'audio', stop: vi.fn() }
+  class Media {
+    constructor(private tracks: unknown[]) {}
+    getTracks() { return this.tracks }
+    getVideoTracks() { return this.tracks.filter((track) => (track as typeof video).kind === 'video') }
+    getAudioTracks() { return this.tracks.filter((track) => (track as typeof audio).kind === 'audio') }
+  }
+  const source = { connect: vi.fn(), disconnect: vi.fn() }
+  const gain = { gain: { setTargetAtTime: vi.fn() }, connect: vi.fn(), disconnect: vi.fn() }
+  const context = { currentTime: 1, state: 'running', resume: vi.fn().mockResolvedValue(undefined), close: vi.fn().mockResolvedValue(undefined), createMediaStreamSource: vi.fn(() => source), createGain: () => gain, createMediaStreamDestination: () => ({ stream: new Media([processed]) }) }
+  const ctorArgs: Array<AudioContextOptions | undefined> = []
+  vi.stubGlobal('MediaStream', Media)
+  vi.stubGlobal('AudioContext', class {
+    constructor(options?: AudioContextOptions) {
+      ctorArgs.push(options)
+      if (options) throw new Error('sampleRate unsupported')
+      return context as unknown as AudioContext
+    }
+  })
+
+  const mixer = new StreamAudioGain(new Media([video, audio]) as unknown as MediaStream, 100)
+  expect(ctorArgs).toEqual([{ sampleRate: 48_000 }, undefined])
+  mixer.close()
+})

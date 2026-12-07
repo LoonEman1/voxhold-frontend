@@ -54,6 +54,12 @@ export function ConversationCallDock({ api, token, userId }: { api: VoxholdApi; 
   const startGeneration = useRef(0), opening = useRef(false)
   const tokenRef = useRef(token)
   useEffect(() => { tokenRef.current = token }, [token])
+  const playbackGain = deaf ? 0 : voicePreferences.outputVolume / 100
+  const playbackGainRef = useRef(playbackGain)
+  useEffect(() => {
+    playbackGainRef.current = playbackGain
+    call.current?.setPlaybackGain?.(playbackGain)
+  }, [playbackGain, state])
   const leave = useCallback(() => { setPlaybackBlocked(false); startGeneration.current++; opening.current = false; call.current?.close(); call.current = null; setState(null); setMedia({}); setPending(false); setSharing(false); setLocalScreen(null); setMuted(false); setDeaf(false); setChangedKeys([]); setEncryptedCall(false); setLocalCamera(null); setCameras({}); setCameraSettings(false) }, [])
   useEffect(() => {
     let alive = true
@@ -69,6 +75,7 @@ export function ConversationCallDock({ api, token, userId }: { api: VoxholdApi; 
       if (!alive || startGeneration.current !== generation) return
       const instance = new runtime.ConversationCall(api, () => tokenRef.current, cid, userId, { camera: (stream) => { if (alive) setLocalCamera(stream) }, remoteCamera: (id, stream) => { if (alive) setCameras((current) => { const next = { ...current }; if (stream) next[id] = new MediaStream(stream.getTracks()); else delete next[id]; return next }) }, state: (v, encrypted) => { if (alive) { setState(v); setEncryptedCall(encrypted) } }, media: (id, stream) => { if (alive) setMedia((v) => ({ ...v, [id]: new MediaStream(stream.getTracks()) })) }, removed: (id) => { if (alive) setMedia((v) => Object.fromEntries(Object.entries(v).filter(([key]) => Number(key) !== id))) }, error: (value) => { if (alive) setError(value) }, screen: (v, stream) => { if (alive) { setSharing(v); setLocalScreen(v ? stream ?? null : null) } }, ended: () => { if (alive) leave() }, keyChanged: (id) => { if (alive) setChangedKeys((v) => v.includes(id) ? v : [...v, id]) } })
       call.current = instance; opening.current = false
+      instance.setPlaybackGain?.(playbackGainRef.current)
       try { await instance.start(); if (alive && call.current === instance) setPending(false) }
       catch (e) { if (alive && call.current === instance) { leave(); setError(e instanceof Error ? e.message : 'Не удалось начать звонок') } }
     }

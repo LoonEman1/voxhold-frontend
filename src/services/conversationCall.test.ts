@@ -122,3 +122,58 @@ it('serializes screen capture and releases a late stream after leaving', async (
   await capturing
   expect(stop).toHaveBeenCalledOnce()
 })
+
+it('exposes remote peer audio as playback references with setPlaybackGain', async () => {
+  const peers: Array<{ ontrack?: ((event: unknown) => void) | null; close: () => void }> = []
+  vi.stubGlobal('RTCPeerConnection', class {
+    remoteDescription = null
+    onicecandidate = null
+    onnegotiationneeded = null
+    onconnectionstatechange = null
+    ontrack: ((event: unknown) => void) | null = null
+    addTrack = vi.fn(() => ({}))
+    getReceivers = () => [{ track: { id: 'remote-audio-1', kind: 'audio', readyState: 'live', muted: false } }]
+    getTransceivers = () => []
+    getSenders = () => []
+    close = vi.fn()
+    constructor() { peers.push(this) }
+  })
+  class FakeMedia {
+    private tracks: Array<{ id: string; kind: string }> = []
+    getTracks() { return this.tracks }
+    getAudioTracks() { return this.tracks.filter((t) => t.kind === 'audio') }
+    getVideoTracks() { return this.tracks.filter((t) => t.kind === 'video') }
+    addTrack(track: { id: string; kind: string }) { this.tracks.push(track) }
+    removeTrack(track: { id: string; kind: string }) { this.tracks = this.tracks.filter((t) => t !== track) }
+  }
+  vi.stubGlobal('MediaStream', FakeMedia)
+  const request = vi.fn().mockResolvedValue({})
+  const { call } = isolatedCall(request)
+  const listener = vi.fn()
+  const unsub = call.subscribePlaybackReferences(listener)
+  await call.start()
+
+  const mine = { user_id: 1, username: 'owner', session_id: call.sessionId }
+  const remote = { user_id: 2, username: 'friend', session_id: 'remote-s1' }
+  call.update({ conversation_id: 7, revision: 1, members: [mine, remote] })
+  expect(call.playbackReferenceSources()).toEqual([])
+
+  peers[0]!.ontrack?.({
+    track: { id: 'remote-audio-1', kind: 'audio', readyState: 'live', muted: false },
+    receiver: { track: { id: 'remote-audio-1', kind: 'audio', readyState: 'live', muted: false } },
+    streams: [],
+  })
+  expect(listener).toHaveBeenCalled()
+  expect(call.playbackReferenceSources()).toHaveLength(1)
+  expect(call.playbackReferenceSources()[0]).toMatchObject({ id: '2', gain: 1 })
+
+  call.setPlaybackGain(2.4)
+  expect(call.playbackReferenceSources()[0]?.gain).toBe(2.4)
+
+  call.setPlaybackGain(0)
+  expect(call.playbackReferenceSources()[0]?.gain).toBe(0)
+
+  unsub()
+  call.close()
+  expect(call.playbackReferenceSources()).toEqual([])
+})

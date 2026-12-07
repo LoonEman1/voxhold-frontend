@@ -454,6 +454,42 @@ describe('BrowserVoiceSession', () => {
       input.close()
     }
   })
+
+  it('keeps raw WebRTC reference stream and reports true boosted or fallback volume from AudioPlaybackMixer', async () => {
+    const boostedStream = new FakeMediaStream([new FakeTrack()])
+    let contextRunning = true
+    vi.spyOn(AudioPlaybackMixer.prototype, 'setVolume').mockImplementation((audio, stream, gain) => {
+      audio.srcObject = contextRunning && gain > 1 ? (boostedStream as unknown as MediaStream) : stream
+      audio.volume = contextRunning && gain > 1 ? 1 : Math.min(1, gain)
+    })
+    vi.spyOn(AudioPlaybackMixer.prototype, 'effectiveVolume').mockImplementation((audio) => {
+      return audio.srcObject === (boostedStream as unknown as MediaStream) ? 1.8 : audio.volume
+    })
+
+    const input = new BrowserVoiceInput()
+    await input.start(DEFAULT_VOICE_PREFERENCES)
+    const session = await startSession(input)
+    try {
+      await session.acceptOffer('v=0\r\nm=audio 9 UDP/TLS/RTP/SAVPF 111\r\na=mid:0\r\na=msid:voice audio-peer\r\n')
+      const track = new FakeTrack()
+      FakePeerConnection.latest!.ontrack?.({ track, transceiver: { mid: '0' } } as unknown as RTCTrackEvent)
+
+      await session.applyPreferences({ ...DEFAULT_VOICE_PREFERENCES, outputVolume: 180 })
+      const boostedRef = session.playbackReferenceSources()[0]
+      expect(boostedRef?.stream).not.toBe(boostedStream)
+      expect(boostedRef?.stream.getAudioTracks()[0]).toBe(track)
+      expect(boostedRef?.gain).toBe(1.8)
+
+      contextRunning = false
+      await session.applyPreferences({ ...DEFAULT_VOICE_PREFERENCES, outputVolume: 180 })
+      const fallbackRef = session.playbackReferenceSources()[0]
+      expect(fallbackRef?.stream.getAudioTracks()[0]).toBe(track)
+      expect(fallbackRef?.gain).toBe(1)
+    } finally {
+      session.close()
+      input.close()
+    }
+  })
 })
 
 describe('voiceCloseMessage', () => {
