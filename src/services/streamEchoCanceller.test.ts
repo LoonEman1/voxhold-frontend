@@ -39,6 +39,10 @@ class FakeWorkletNode extends FakeNode {
   }
 }
 
+class FakeWaveShaperNode extends FakeNode {
+  curve: Float32Array | null = null
+}
+
 class FakeAudioContext {
   state: AudioContextState = 'running'
   currentTime = 12
@@ -47,6 +51,7 @@ class FakeAudioContext {
   }
   sources: FakeNode[] = []
   gains: FakeNode[] = []
+  shapers: FakeWaveShaperNode[] = []
   createMediaStreamSource = vi.fn(() => {
     const node = new FakeNode()
     this.sources.push(node)
@@ -56,6 +61,11 @@ class FakeAudioContext {
     const node = new FakeNode()
     this.gains.push(node)
     return node as unknown as GainNode
+  })
+  createWaveShaper = vi.fn(() => {
+    const node = new FakeWaveShaperNode()
+    this.shapers.push(node)
+    return node as unknown as WaveShaperNode
   })
 }
 
@@ -122,10 +132,12 @@ describe('StreamEchoCanceller', () => {
     expect(refMixGain.channelCountMode).toBe('explicit')
     expect(refMixGain.connect).toHaveBeenCalledWith(worklet, 0, 1)
 
-    // Initial remote source connected to refMixGain
+    // Initial remote source connected through [-1, 1] clipper to refMixGain
     expect(context.createMediaStreamSource).toHaveBeenCalledWith(aliceStream)
     expect(context.gains[1]!.gain.value).toBe(0.7)
-    expect(context.gains[1]!.connect).toHaveBeenCalledWith(refMixGain)
+    expect(context.shapers[0]!.curve).toEqual(new Float32Array([-1, 1]))
+    expect(context.gains[1]!.connect).toHaveBeenCalledWith(context.shapers[0])
+    expect(context.shapers[0]!.connect).toHaveBeenCalledWith(refMixGain)
 
     // Update gain in place without recreating MediaStreamAudioSourceNode
     provider.setSources([{ id: 'alice', stream: aliceStream, gain: 0.4 }])
@@ -158,6 +170,7 @@ describe('StreamEchoCanceller', () => {
     expect(worklet.port.postMessage).toHaveBeenCalledWith({ type: 'close' })
     expect(worklet.port.close).toHaveBeenCalledOnce()
     expect(source.connect).toHaveBeenLastCalledWith(gain)
+    expect(context.shapers.every((shaper) => shaper.disconnect.mock.calls.length > 0)).toBe(true)
   })
 
   it('returns null when audioWorklet is unavailable or context is closed', async () => {

@@ -111,6 +111,12 @@ export class AudioPlaybackMixer {
     clientDiagnostics.record('media', 'playback_gain_failed', 'warn', { error_name: error instanceof Error ? error.name : 'Error' })
   }
 
+  effectiveVolume(audio: HTMLMediaElement) {
+    const output = this.outputs.get(audio)
+    if (!output) return audio.volume
+    return audio.srcObject === output.destination.stream ? output.volume : audio.volume
+  }
+
   resume() {
     const context = this.context
     if (context && context.state !== 'running' && context.state !== 'closed') {
